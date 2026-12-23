@@ -67,6 +67,7 @@ export class WorldScene {
     const profile = QUALITY_PROFILES[quality];
     this.lighting.applyQuality(profile);
     this.environment.applyQuality(profile);
+    this.ship.applyQuality(profile);
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
     this.resources.applyAnisotropy(profile.anisotropy, maxAniso);
   }
@@ -79,6 +80,7 @@ export class WorldScene {
 
   public setWeatherMultipliers(windScale: number, mistScale: number): void {
     this.environment.setWeatherMultipliers(windScale, mistScale);
+    this.ship.setWindScale(windScale);
   }
 
   public update(elapsed: number, dt: number, cameraWorldPos: THREE.Vector3): void {

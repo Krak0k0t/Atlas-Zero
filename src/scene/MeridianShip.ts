@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { ResourceManager } from '../core/ResourceManager';
-import type { DeckSample } from '../core/types';
+import type { DeckSample, GraphicsQualityProfile } from '../core/types';
 import type { ProceduralTexturePack } from './ProceduralTextures';
 
 export interface MeridianAnchors {
@@ -9,6 +9,9 @@ export interface MeridianAnchors {
   helm: THREE.Object3D;
   spyglass: THREE.Object3D;
   shipBell: THREE.Object3D;
+  navInstruments: THREE.Object3D;
+  supplyCrates: THREE.Object3D;
+  anchorCapstan: THREE.Object3D;
   spyglassLensWorldPos: THREE.Object3D;
 }
 
@@ -17,6 +20,14 @@ interface AnimatedSail {
   basePositions: Float32Array;
   phase: number;
   amplitude: number;
+}
+
+interface SwayingRigElement {
+  pivot: THREE.Object3D;
+  phase: number;
+  ampZ: number;
+  ampX: number;
+  speed: number;
 }
 
 export class MeridianShip {
@@ -28,17 +39,26 @@ export class MeridianShip {
   private readonly lanterns: THREE.PointLight[] = [];
   private readonly lanternMeshes: THREE.Mesh[] = [];
   private readonly lanternPivots: THREE.Object3D[] = [];
+  private readonly swayingRigs: SwayingRigElement[] = [];
   private readonly highlightRings = new Map<string, THREE.Mesh>();
   private compassNeedle: THREE.Object3D | null = null;
   private shipWheel: THREE.Object3D | null = null;
+  private wheelSpinVel = 0;
+  private wheelAngleOffset = 0;
+  private capstanDrumGroup: THREE.Object3D | null = null;
+  private capstanSpinVel = 0;
   private bellPivot: THREE.Object3D | null = null;
   private bellSwingAmp = 0;
   private bellSwingTime = 0;
   private pennantMesh: THREE.Mesh | null = null;
   private pennantBasePos: Float32Array | null = null;
+  private sternEnsignMesh: THREE.Mesh | null = null;
+  private sternEnsignBasePos: Float32Array | null = null;
   private atlasMotes: THREE.Points | null = null;
   private atlasGlowLight: THREE.PointLight | null = null;
   private baseLanternIntensity = 3.6;
+  private fineAnimationsEnabled = true;
+  private windScale = 1.0;
 
   // Ship hull & deck constants
   public static readonly BOW_Z = -12.4;
@@ -51,16 +71,16 @@ export class MeridianShip {
     this.root = new THREE.Group();
     this.root.name = 'MeridianShipRoot';
 
-    // Shared PBR materials
+    // Shared weathered PBR materials (zero plastic sheen, authentic maritime patina)
     const deckMat = resources.registerMaterial(
       'meridian_deck_mat',
       new THREE.MeshStandardMaterial({
         map: textures.deckPlanks.map,
         bumpMap: textures.deckPlanks.bumpMap,
-        bumpScale: 0.045,
+        bumpScale: 0.052,
         roughnessMap: textures.deckPlanks.roughnessMap,
-        roughness: 0.82,
-        metalness: 0.04,
+        roughness: 0.86,
+        metalness: 0.03,
       })
     );
 
@@ -69,21 +89,22 @@ export class MeridianShip {
       new THREE.MeshStandardMaterial({
         map: textures.darkOak.map,
         bumpMap: textures.darkOak.bumpMap,
-        bumpScale: 0.04,
-        roughness: 0.78,
-        metalness: 0.06,
+        bumpScale: 0.045,
+        roughnessMap: textures.darkOak.roughnessMap,
+        roughness: 0.82,
+        metalness: 0.04,
       })
     );
 
     const trimOakMat = resources.registerMaterial(
       'meridian_trim_oak_mat',
       new THREE.MeshStandardMaterial({
-        color: '#5a3a22',
+        color: '#5a3b23',
         map: textures.darkOak.map,
         bumpMap: textures.darkOak.bumpMap,
-        bumpScale: 0.025,
-        roughness: 0.56,
-        metalness: 0.08,
+        bumpScale: 0.03,
+        roughness: 0.62,
+        metalness: 0.06,
       })
     );
 
@@ -91,27 +112,45 @@ export class MeridianShip {
       'meridian_brass_mat',
       new THREE.MeshStandardMaterial({
         map: textures.brass,
-        color: '#d8b468',
-        roughness: 0.3,
-        metalness: 0.86,
+        color: '#d4af64',
+        roughness: 0.34,
+        metalness: 0.84,
       })
     );
 
     const ironMat = resources.registerMaterial(
       'meridian_iron_mat',
       new THREE.MeshStandardMaterial({
-        color: '#2c3035',
-        roughness: 0.58,
-        metalness: 0.72,
+        map: textures.weatheredIron.map,
+        bumpMap: textures.weatheredIron.bumpMap,
+        bumpScale: 0.03,
+        roughnessMap: textures.weatheredIron.roughnessMap,
+        color: '#6b7076',
+        roughness: 0.72,
+        metalness: 0.74,
       })
     );
 
     const ropeMat = resources.registerMaterial(
       'meridian_rope_mat',
       new THREE.MeshStandardMaterial({
-        color: '#8f7854',
+        map: textures.rope.map,
+        bumpMap: textures.rope.bumpMap,
+        bumpScale: 0.035,
+        color: '#c2ad88',
         roughness: 0.94,
         metalness: 0.0,
+      })
+    );
+
+    const crateMat = resources.registerMaterial(
+      'meridian_crate_mat',
+      new THREE.MeshStandardMaterial({
+        map: textures.crateWood.map,
+        bumpMap: textures.crateWood.bumpMap,
+        bumpScale: 0.04,
+        roughness: 0.86,
+        metalness: 0.03,
       })
     );
 
@@ -120,8 +159,8 @@ export class MeridianShip {
       new THREE.MeshStandardMaterial({
         map: textures.sailCloth.map,
         bumpMap: textures.sailCloth.bumpMap,
-        bumpScale: 0.02,
-        roughness: 0.88,
+        bumpScale: 0.025,
+        roughness: 0.9,
         metalness: 0.0,
         side: THREE.DoubleSide,
       })
@@ -132,31 +171,44 @@ export class MeridianShip {
       new THREE.MeshStandardMaterial({
         color: '#ffcf86',
         emissive: '#ff9d3b',
-        emissiveIntensity: 1.85,
+        emissiveIntensity: 1.75,
         roughness: 0.25,
         metalness: 0.1,
       })
     );
 
-    // 1. Curved lofted wooden hull + keel + brass strakes
+    // 1. Curved lofted wooden hull + keel + brass strakes + figurehead
     this.buildLoftedHull(darkOakMat, trimOakMat, brassMat);
 
-    // 2. Multi-level planked decks, stairs & carved railings
+    // 2. Multi-level planked decks, stairs, cargo hatch & instanced bulwark railings
     this.buildDecksAndStairs(deckMat, darkOakMat, trimOakMat);
     this.buildBulwarksAndRailings(darkOakMat, trimOakMat, brassMat);
 
-    // 3. Captain's cabin bulkhead + glowing mullioned windows
-    this.buildCaptainsCabin(darkOakMat, trimOakMat, brassMat, windowGlowMat);
+    // 3. Captain's cabin bulkhead, stern gallery cornice, windows & fluttering ensign
+    this.buildCaptainsCabin(darkOakMat, trimOakMat, brassMat, ironMat, windowGlowMat);
 
-    // 4. Masts, yards, crow's nest, sails, bowsprit & rigging
+    // 4. Masts, yards, fife rails, deadeyes, pulley blocks, sails, bowsprit & live rigging
     this.buildMastsAndRigging(darkOakMat, trimOakMat, sailMat, ropeMat, brassMat, ironMat);
 
-    // 5. Five interactive hero landmarks
+    // 5. Interactive landmarks (5 existing preserved + 3 new Task 3 stations)
     const atlas = this.buildCartographerTable(darkOakMat, trimOakMat, brassMat, textures.atlasPage);
+    const navInstruments = this.buildNavigationInstrumentStand(darkOakMat, trimOakMat, brassMat);
     const captainChest = this.buildCaptainChest(darkOakMat, brassMat, ironMat);
-    const helm = this.buildHelmAndCompass(trimOakMat, brassMat, ironMat);
+    const helm = this.buildHelmAndCompass(trimOakMat, brassMat, ironMat, ropeMat);
     const { spyglass, lensAnchor } = this.buildBowSpyglass(trimOakMat, brassMat);
     const shipBell = this.buildShipBellAndLog(darkOakMat, trimOakMat, brassMat, textures.atlasPage);
+
+    // 6. Lived-in maritime props: Admiralty anchor + forged chain + interactive capstan, supply crates, bilge pump & lanterns
+    const { supplyCrates, anchorCapstan } = this.buildDeckProps(
+      darkOakMat,
+      trimOakMat,
+      ironMat,
+      brassMat,
+      ropeMat,
+      crateMat,
+      sailMat
+    );
+    this.buildLanterns(brassMat, ironMat);
 
     this.anchors = {
       atlas,
@@ -164,12 +216,30 @@ export class MeridianShip {
       helm,
       spyglass,
       shipBell,
+      navInstruments,
+      supplyCrates,
+      anchorCapstan,
       spyglassLensWorldPos: lensAnchor,
     };
+  }
 
-    // 6. Lived-in ship props & warm lanterns
-    this.buildDeckProps(darkOakMat, trimOakMat, ironMat, ropeMat);
-    this.buildLanterns(brassMat);
+  private addInstancedBatch(
+    geo: THREE.BufferGeometry,
+    mat: THREE.Material,
+    matrices: THREE.Matrix4[],
+    castShadow = true,
+    receiveShadow = false
+  ): THREE.InstancedMesh | null {
+    if (matrices.length === 0) return null;
+    const inst = new THREE.InstancedMesh(geo, mat, matrices.length);
+    for (let i = 0; i < matrices.length; i++) {
+      inst.setMatrixAt(i, matrices[i]!);
+    }
+    inst.instanceMatrix.needsUpdate = true;
+    inst.castShadow = castShadow;
+    inst.receiveShadow = receiveShadow;
+    this.root.add(inst);
+    return inst;
   }
 
   /**
@@ -281,13 +351,16 @@ export class MeridianShip {
       z = Math.max(z, -7.55);
     }
 
-    // Solid circular obstacles on deck (masts, chart table, capstan, helm pedestal)
+    // Solid circular obstacles on deck (masts, chart table, nav stand, capstan, helm pedestal, supply crates)
     const obstacles: Array<{ ox: number; oz: number; r: number; minY: number; maxY: number }> = [
-      { ox: 0, oz: -2.2, r: 0.44, minY: 1.5, maxY: 8 }, // Mainmast
-      { ox: 0, oz: -7.75, r: 0.38, minY: 2.0, maxY: 8 }, // Foremast
+      { ox: 0, oz: -2.2, r: 0.56, minY: 1.5, maxY: 8 }, // Mainmast + fife rail
+      { ox: 0, oz: -7.75, r: 0.48, minY: 2.0, maxY: 8 }, // Foremast + fife rail
       { ox: 0, oz: 1.3, r: 1.02, minY: 1.8, maxY: 3.1 }, // Chart table
+      { ox: 1.38, oz: 0.72, r: 0.42, minY: 1.8, maxY: 3.2 }, // Navigation instrument stand
+      { ox: 1.15, oz: -2.35, r: 0.34, minY: 1.8, maxY: 3.2 }, // Bilge pump
+      { ox: 2.48, oz: 2.75, r: 0.72, minY: 1.8, maxY: 3.4 }, // Starboard supply crates
       { ox: 0, oz: 8.15, r: 0.56, minY: 3.0, maxY: 4.8 }, // Ship's wheel & binnacle
-      { ox: 0, oz: -9.55, r: 0.52, minY: 2.4, maxY: 3.9 }, // Anchor capstan
+      { ox: 0, oz: -9.55, r: 0.56, minY: 2.4, maxY: 3.9 }, // Anchor capstan
       { ox: 0, oz: -10.85, r: 0.38, minY: 2.5, maxY: 4.2 }, // Bow spyglass tripod
       { ox: 1.05, oz: 5.95, r: 0.52, minY: 1.8, maxY: 3.0 }, // Captain's chest
     ];
@@ -329,6 +402,30 @@ export class MeridianShip {
     this.bellSwingTime = 0;
   }
 
+  public triggerHelmSpin(): void {
+    this.wheelSpinVel = 1.95;
+  }
+
+  public triggerCapstanTurn(): void {
+    this.capstanSpinVel = 1.45;
+  }
+
+  public setWindScale(windScale: number): void {
+    this.windScale = THREE.MathUtils.clamp(windScale, 0.35, 2.2);
+  }
+
+  public applyQuality(profile: GraphicsQualityProfile): void {
+    const isLow = profile.oceanDetailLevel <= 1;
+    this.fineAnimationsEnabled = !isLow;
+    if (this.atlasMotes) {
+      this.atlasMotes.visible = profile.motesEnabled;
+    }
+    for (let i = 0; i < this.lanterns.length; i++) {
+      // On LOW keep only primary warm deck illumination to reduce fragment light cost
+      this.lanterns[i]!.visible = !isLow || i === 0;
+    }
+  }
+
   public setLanternIntensity(intensity: number): void {
     this.baseLanternIntensity = intensity;
     for (const light of this.lanterns) {
@@ -341,6 +438,8 @@ export class MeridianShip {
   }
 
   public update(elapsed: number, dt: number, shipMotionEnabled: boolean): void {
+    const wScale = this.windScale;
+
     // Gentle anchored ocean swell on the Meridian
     if (shipMotionEnabled) {
       this.root.position.y = Math.sin(elapsed * 0.72) * 0.075 + Math.cos(elapsed * 0.43) * 0.03;
@@ -357,13 +456,13 @@ export class MeridianShip {
       const posAttr = sail.mesh.geometry.attributes.position as THREE.BufferAttribute;
       const arr = posAttr.array as Float32Array;
       const base = sail.basePositions;
+      const amp = sail.amplitude * Math.min(1.45, 0.75 + wScale * 0.35);
       for (let i = 0; i < posAttr.count; i++) {
         const idx = i * 3;
         const bx = base[idx]!;
         const by = base[idx + 1]!;
         const bz = base[idx + 2]!;
-        const wave =
-          Math.sin(elapsed * 1.45 + sail.phase + bx * 0.55 + by * 0.35) * sail.amplitude;
+        const wave = Math.sin(elapsed * 1.45 * Math.min(1.3, wScale) + sail.phase + bx * 0.55 + by * 0.35) * amp;
         arr[idx + 2] = bz + wave * (1 - Math.abs(by) * 0.12);
       }
       posAttr.needsUpdate = true;
@@ -378,9 +477,35 @@ export class MeridianShip {
         const bx = this.pennantBasePos[idx]!;
         const bz = this.pennantBasePos[idx + 2]!;
         const tailFactor = Math.max(0, bx / 2.8);
-        arr[idx + 2] = bz + Math.sin(elapsed * 5.2 - bx * 2.3) * 0.24 * tailFactor;
+        arr[idx + 2] = bz + Math.sin(elapsed * 5.2 * Math.min(1.35, wScale) - bx * 2.3) * 0.24 * tailFactor;
       }
       posAttr.needsUpdate = true;
+    }
+
+    // Fluttering Meridian stern expedition ensign flag
+    if (this.sternEnsignMesh && this.sternEnsignBasePos) {
+      const posAttr = this.sternEnsignMesh.geometry.attributes.position as THREE.BufferAttribute;
+      const arr = posAttr.array as Float32Array;
+      for (let i = 0; i < posAttr.count; i++) {
+        const idx = i * 3;
+        const bx = this.sternEnsignBasePos[idx]!;
+        const bz = this.sternEnsignBasePos[idx + 2]!;
+        const f = Math.max(0, bx / 1.9);
+        arr[idx + 2] =
+          bz +
+          (Math.sin(elapsed * 4.4 * Math.min(1.35, wScale) - bx * 3.1) * 0.16 +
+            Math.cos(elapsed * 2.3 - bx * 1.4) * 0.05) *
+            f;
+      }
+      posAttr.needsUpdate = true;
+    }
+
+    // Gently swaying hanging rigging lines & tackle blocks
+    if (this.fineAnimationsEnabled) {
+      for (const rig of this.swayingRigs) {
+        rig.pivot.rotation.z = Math.sin(elapsed * rig.speed + rig.phase) * rig.ampZ * Math.min(1.35, wScale);
+        rig.pivot.rotation.x = Math.cos(elapsed * rig.speed * 0.8 + rig.phase) * rig.ampX * Math.min(1.35, wScale);
+      }
     }
 
     // Subtle lantern flicker & pendulum sway
@@ -389,9 +514,11 @@ export class MeridianShip {
         1 + Math.sin(elapsed * 6.5 + i * 2.1) * 0.045 + Math.cos(elapsed * 11.3 + i) * 0.025;
       this.lanterns[i]!.intensity = this.baseLanternIntensity * flicker;
     }
-    for (let i = 0; i < this.lanternPivots.length; i++) {
-      this.lanternPivots[i]!.rotation.z = Math.sin(elapsed * 1.6 + i * 1.4) * 0.045;
-      this.lanternPivots[i]!.rotation.x = Math.cos(elapsed * 1.2 + i) * 0.03;
+    if (this.fineAnimationsEnabled) {
+      for (let i = 0; i < this.lanternPivots.length; i++) {
+        this.lanternPivots[i]!.rotation.z = Math.sin(elapsed * 1.55 + i * 1.4) * 0.05;
+        this.lanternPivots[i]!.rotation.x = Math.cos(elapsed * 1.15 + i) * 0.035;
+      }
     }
 
     // Anomalous drifting compass needle on the quarterdeck
@@ -400,9 +527,19 @@ export class MeridianShip {
         Math.PI * 0.18 + Math.sin(elapsed * 0.85) * 0.18 + Math.sin(elapsed * 2.4) * 0.04;
     }
 
-    // Gentle idle wheel rock
+    // Ship's wheel idle rock + tactile spin when checked
     if (this.shipWheel) {
-      this.shipWheel.rotation.z = Math.sin(elapsed * 0.45) * 0.06;
+      if (Math.abs(this.wheelSpinVel) > 0.005) {
+        this.wheelAngleOffset += this.wheelSpinVel * dt;
+        this.wheelSpinVel *= Math.exp(-dt * 2.2);
+      }
+      this.shipWheel.rotation.z = this.wheelAngleOffset + Math.sin(elapsed * 0.45) * 0.06;
+    }
+
+    // Anchor capstan subtle rotation when inspected
+    if (this.capstanDrumGroup && Math.abs(this.capstanSpinVel) > 0.005) {
+      this.capstanDrumGroup.rotation.y += this.capstanSpinVel * dt;
+      this.capstanSpinVel *= Math.exp(-dt * 2.4);
     }
 
     // Ship's bell swing decay
@@ -413,7 +550,7 @@ export class MeridianShip {
     }
 
     // Atlas Zero mystical golden dust motes & gentle shimmer
-    if (this.atlasMotes) {
+    if (this.atlasMotes && this.atlasMotes.visible) {
       const posAttr = this.atlasMotes.geometry.attributes.position as THREE.BufferAttribute;
       const arr = posAttr.array as Float32Array;
       for (let i = 0; i < posAttr.count; i++) {
@@ -442,6 +579,7 @@ export class MeridianShip {
     this.lanterns.length = 0;
     this.lanternMeshes.length = 0;
     this.lanternPivots.length = 0;
+    this.swayingRigs.length = 0;
     this.cameraColliders.length = 0;
     this.highlightRings.clear();
   }
@@ -638,6 +776,7 @@ export class MeridianShip {
     foreWall.castShadow = true;
     foreWall.receiveShadow = true;
     this.root.add(foreWall);
+    this.cameraColliders.push(foreWall);
 
     // Fore companionway steps (centered, z = -6.45 to -7.75)
     this.buildStaircase(0, -6.48, -7.72, MeridianShip.MAIN_DECK_Y, MeridianShip.FORECASTLE_Y, 1.9, 5, deckMat, trimOakMat);
@@ -646,22 +785,32 @@ export class MeridianShip {
     this.buildStaircase(-1.72, 4.78, 6.44, MeridianShip.MAIN_DECK_Y, MeridianShip.QUARTERDECK_Y, 1.15, 7, deckMat, trimOakMat);
     this.buildStaircase(1.72, 4.78, 6.44, MeridianShip.MAIN_DECK_Y, MeridianShip.QUARTERDECK_Y, 1.15, 7, deckMat, trimOakMat);
 
-    // Decorative wooden cargo grating hatch amidships forward of mainmast
-    const hatchFrame = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.18, 2.1), trimOakMat);
-    hatchFrame.position.set(0, MeridianShip.MAIN_DECK_Y + 0.08, -4.45);
+    // Detailed coamed wooden cargo grating hatch amidships forward of mainmast (instanced slats!)
+    const hatchFrame = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.22, 2.2), trimOakMat);
+    hatchFrame.position.set(0, MeridianShip.MAIN_DECK_Y + 0.1, -4.45);
     hatchFrame.castShadow = true;
     hatchFrame.receiveShadow = true;
     this.root.add(hatchFrame);
 
+    // Dark recessed cargo hold interior visible beneath the wooden grating
+    const holdVoid = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.9, 1.9),
+      new THREE.MeshStandardMaterial({ color: '#140f0a', roughness: 0.96 })
+    );
+    holdVoid.rotation.x = -Math.PI * 0.5;
+    holdVoid.position.set(0, MeridianShip.MAIN_DECK_Y + 0.13, -4.45);
+    this.root.add(holdVoid);
+
+    const slatMats: THREE.Matrix4[] = [];
+    const tmpM = new THREE.Matrix4();
+    const qRotY = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI * 0.5);
+    const qId = new THREE.Quaternion();
+    const vOne = new THREE.Vector3(1, 1, 1);
     for (let i = -3; i <= 3; i++) {
-      const slatA = new THREE.Mesh(new THREE.BoxGeometry(1.86, 0.06, 0.1), darkOakMat);
-      slatA.position.set(0, MeridianShip.MAIN_DECK_Y + 0.17, -4.45 + i * 0.26);
-      slatA.receiveShadow = true;
-      this.root.add(slatA);
-      const slatB = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.06, 1.86), darkOakMat);
-      slatB.position.set(i * 0.26, MeridianShip.MAIN_DECK_Y + 0.16, -4.45);
-      this.root.add(slatB);
+      slatMats.push(tmpM.compose(new THREE.Vector3(0, MeridianShip.MAIN_DECK_Y + 0.2, -4.45 + i * 0.26), qId, vOne).clone());
+      slatMats.push(tmpM.compose(new THREE.Vector3(i * 0.26, MeridianShip.MAIN_DECK_Y + 0.19, -4.45), qRotY, vOne).clone());
     }
+    this.addInstancedBatch(new THREE.BoxGeometry(1.88, 0.055, 0.095), darkOakMat, slatMats, false, true);
   }
 
   private buildStaircase(
@@ -725,7 +874,13 @@ export class MeridianShip {
     trimOakMat: THREE.Material,
     brassMat: THREE.Material
   ): void {
-    // Port & Starboard curved wooden cap-rails + balusters tracing the hull contour
+    const postMatrices: THREE.Matrix4[] = [];
+    const finialMatrices: THREE.Matrix4[] = [];
+    const tmpM = new THREE.Matrix4();
+    const qId = new THREE.Quaternion();
+    const vOne = new THREE.Vector3(1, 1, 1);
+
+    // Port & Starboard curved wooden cap-rails + instanced stanchions tracing the hull contour
     for (const side of [-1, 1]) {
       const railPts: THREE.Vector3[] = [];
       const segments = 28;
@@ -743,18 +898,10 @@ export class MeridianShip {
         const railY = deckY + 1.02;
         railPts.push(new THREE.Vector3(x, railY, z));
 
-        // Vertical turned stanchion posts every 2nd segment
         if (i % 2 === 0) {
-          const post = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.07, 1.02, 8), darkOakMat);
-          post.position.set(x, deckY + 0.51, z);
-          post.castShadow = true;
-          this.root.add(post);
-
-          // Brass rail finial cap on major stanchions
+          postMatrices.push(tmpM.compose(new THREE.Vector3(x, deckY + 0.51, z), qId, vOne).clone());
           if (i % 6 === 0) {
-            const finial = new THREE.Mesh(new THREE.SphereGeometry(0.075, 10, 8), brassMat);
-            finial.position.set(x, railY + 0.09, z);
-            this.root.add(finial);
+            finialMatrices.push(tmpM.compose(new THREE.Vector3(x, railY + 0.09, z), qId, vOne).clone());
           }
         }
       }
@@ -768,16 +915,25 @@ export class MeridianShip {
 
     // Stern taffrail balustrade across the back of the quarterdeck
     const sternW = MeridianShip.getHalfWidth(MeridianShip.STERN_Z - 0.12) - 0.15;
-    const sternRail = new THREE.Mesh(new THREE.BoxGeometry(sternW * 2, 0.16, 0.2), trimOakMat);
-    sternRail.position.set(0, MeridianShip.QUARTERDECK_Y + 1.05, MeridianShip.STERN_Z - 0.15);
+    const sternRail = new THREE.Mesh(new THREE.BoxGeometry(sternW * 2, 0.18, 0.24), trimOakMat);
+    sternRail.position.set(0, MeridianShip.QUARTERDECK_Y + 1.06, MeridianShip.STERN_Z - 0.15);
     sternRail.castShadow = true;
     this.root.add(sternRail);
+    this.cameraColliders.push(sternRail);
+
+    // Ornate carved brass stern rail molding & end-caps
+    const sternMolding = new THREE.Mesh(new THREE.BoxGeometry(sternW * 2.04, 0.05, 0.28), brassMat);
+    sternMolding.position.set(0, MeridianShip.QUARTERDECK_Y + 0.94, MeridianShip.STERN_Z - 0.15);
+    this.root.add(sternMolding);
 
     for (let i = -5; i <= 5; i++) {
-      const baluster = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.06, 1.02, 8), darkOakMat);
-      baluster.position.set((i / 5) * (sternW - 0.2), MeridianShip.QUARTERDECK_Y + 0.52, MeridianShip.STERN_Z - 0.15);
-      baluster.castShadow = true;
-      this.root.add(baluster);
+      postMatrices.push(
+        tmpM.compose(
+          new THREE.Vector3((i / 5) * (sternW - 0.2), MeridianShip.QUARTERDECK_Y + 0.52, MeridianShip.STERN_Z - 0.15),
+          qId,
+          new THREE.Vector3(0.85, 1, 0.85)
+        ).clone()
+      );
     }
 
     // Quarterdeck forward safety railing (between the twin stairs)
@@ -787,16 +943,25 @@ export class MeridianShip {
     this.root.add(qFrontRail);
     this.cameraColliders.push(qFrontRail);
     for (let i = -3; i <= 3; i++) {
-      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.045, 0.94, 8), darkOakMat);
-      post.position.set(i * 0.34, MeridianShip.QUARTERDECK_Y + 0.47, 6.52);
-      this.root.add(post);
+      postMatrices.push(
+        tmpM.compose(
+          new THREE.Vector3(i * 0.34, MeridianShip.QUARTERDECK_Y + 0.47, 6.52),
+          qId,
+          new THREE.Vector3(0.75, 0.92, 0.75)
+        ).clone()
+      );
     }
+
+    // Render all 49 railing stanchions & finials in just 2 instanced draw calls!
+    this.addInstancedBatch(new THREE.CylinderGeometry(0.055, 0.07, 1.02, 8), darkOakMat, postMatrices, true, false);
+    this.addInstancedBatch(new THREE.SphereGeometry(0.075, 10, 8), brassMat, finialMatrices, false, false);
   }
 
   private buildCaptainsCabin(
     darkOakMat: THREE.Material,
     trimOakMat: THREE.Material,
     brassMat: THREE.Material,
+    ironMat: THREE.Material,
     windowGlowMat: THREE.Material
   ): void {
     const bulkheadW = MeridianShip.getHalfWidth(6.5) * 1.92;
@@ -807,20 +972,32 @@ export class MeridianShip {
     this.root.add(bulkhead);
     this.cameraColliders.push(bulkhead);
 
-    // Recessed paneled captain's cabin door (center)
-    const doorFrame = new THREE.Mesh(new THREE.BoxGeometry(1.16, 1.24, 0.14), trimOakMat);
+    // Carved cornice header above captain's cabin bulkhead
+    const cornice = new THREE.Mesh(new THREE.BoxGeometry(bulkheadW + 0.12, 0.14, 0.34), trimOakMat);
+    cornice.position.set(0, MeridianShip.MAIN_DECK_Y + 1.28, 6.48);
+    cornice.castShadow = true;
+    this.root.add(cornice);
+
+    // Recessed paneled captain's cabin door (center) with iron strap hinges & brass ring handle
+    const doorFrame = new THREE.Mesh(new THREE.BoxGeometry(1.18, 1.24, 0.16), trimOakMat);
     doorFrame.position.set(0, MeridianShip.MAIN_DECK_Y + 0.62, 6.38);
     this.root.add(doorFrame);
 
-    const doorPanel = new THREE.Mesh(new THREE.BoxGeometry(0.92, 1.12, 0.16), darkOakMat);
+    const doorPanel = new THREE.Mesh(new THREE.BoxGeometry(0.92, 1.12, 0.18), darkOakMat);
     doorPanel.position.set(0, MeridianShip.MAIN_DECK_Y + 0.58, 6.37);
     this.root.add(doorPanel);
 
+    for (const hy of [0.35, 0.85]) {
+      const hinge = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.045, 0.03), ironMat);
+      hinge.position.set(-0.32, MeridianShip.MAIN_DECK_Y + hy, 6.27);
+      this.root.add(hinge);
+    }
+
     const handle = new THREE.Mesh(new THREE.TorusGeometry(0.065, 0.016, 8, 16), brassMat);
-    handle.position.set(0.32, MeridianShip.MAIN_DECK_Y + 0.62, 6.28);
+    handle.position.set(0.32, MeridianShip.MAIN_DECK_Y + 0.62, 6.27);
     this.root.add(handle);
 
-    // Warm glowing leaded-glass windows flanking the cabin door & across the stern exterior
+    // Warm glowing leaded-glass windows flanking the cabin door & across the stern gallery
     for (const sx of [-0.9, 0.9]) {
       const winFrame = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.62, 0.12), trimOakMat);
       winFrame.position.set(sx, MeridianShip.MAIN_DECK_Y + 0.72, 6.38);
@@ -831,7 +1008,6 @@ export class MeridianShip {
       pane.rotation.y = Math.PI;
       this.root.add(pane);
 
-      // Mullion crossbars
       const barH = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.03, 0.03), darkOakMat);
       barH.position.set(sx, MeridianShip.MAIN_DECK_Y + 0.72, 6.3);
       const barV = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.5, 0.03), darkOakMat);
@@ -839,12 +1015,40 @@ export class MeridianShip {
       this.root.add(barH, barV);
     }
 
-    // Stern gallery windows facing aft
+    // Stern gallery windows & brass nameplate plaque facing aft
     for (const sx of [-1.45, 0, 1.45]) {
-      const pane = new THREE.Mesh(new THREE.PlaneGeometry(0.75, 0.65), windowGlowMat);
-      pane.position.set(sx, 2.55, MeridianShip.STERN_Z + 0.28);
-      this.root.add(pane);
+      const frame = new THREE.Mesh(new THREE.BoxGeometry(0.86, 0.76, 0.1), trimOakMat);
+      frame.position.set(sx, 2.55, MeridianShip.STERN_Z + 0.24);
+      const pane = new THREE.Mesh(new THREE.PlaneGeometry(0.74, 0.64), windowGlowMat);
+      pane.position.set(sx, 2.55, MeridianShip.STERN_Z + 0.3);
+      this.root.add(frame, pane);
     }
+
+    // Stern angled wooden flagstaff + fluttering deep crimson & gold expedition ensign!
+    const staff = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.05, 4.4, 8), trimOakMat);
+    staff.position.set(0, MeridianShip.QUARTERDECK_Y + 2.35, MeridianShip.STERN_Z + 0.78);
+    staff.rotation.x = 0.46;
+    staff.castShadow = true;
+    this.root.add(staff);
+
+    const staffTip = new THREE.Mesh(new THREE.SphereGeometry(0.08, 10, 8), brassMat);
+    staffTip.position.set(0, MeridianShip.QUARTERDECK_Y + 4.35, MeridianShip.STERN_Z + 1.75);
+    this.root.add(staffTip);
+
+    const ensignGeo = new THREE.PlaneGeometry(1.9, 1.05, 14, 6);
+    ensignGeo.translate(0.95, 0, 0);
+    this.sternEnsignBasePos = new Float32Array((ensignGeo.attributes.position as THREE.BufferAttribute).array as Float32Array);
+    const ensignMat = new THREE.MeshStandardMaterial({
+      color: '#7c2420',
+      roughness: 0.84,
+      metalness: 0.04,
+      side: THREE.DoubleSide,
+    });
+    this.sternEnsignMesh = new THREE.Mesh(ensignGeo, ensignMat);
+    this.sternEnsignMesh.position.set(0, MeridianShip.QUARTERDECK_Y + 3.65, MeridianShip.STERN_Z + 1.42);
+    this.sternEnsignMesh.rotation.y = 0.52;
+    this.sternEnsignMesh.castShadow = true;
+    this.root.add(this.sternEnsignMesh);
   }
 
   private buildMastsAndRigging(
@@ -861,7 +1065,7 @@ export class MeridianShip {
     // Foremast (z = -7.75)
     this.buildSingleMast(0, -7.75, MeridianShip.FORECASTLE_Y, 15.8, 0.28, darkOakMat, trimOakMat, sailMat, ironMat, brassMat, false);
 
-    // Angled wooden bowsprit extending dramatically out over the sea toward the horizon
+    // Angled wooden bowsprit extending dramatically out over the sea + furled jib sail & dolphin striker
     const bowspritLength = 7.8;
     const bowsprit = new THREE.Mesh(
       new THREE.CylinderGeometry(0.09, 0.21, bowspritLength, 12),
@@ -872,14 +1076,36 @@ export class MeridianShip {
     bowsprit.castShadow = true;
     this.root.add(bowsprit);
 
-    // Rigging cables: forestays, backstays, mast-to-mast stays, and lateral shrouds
+    // Furled jib canvas lashed along the upper bowsprit
+    const furledJib = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.17, 4.6, 10), sailMat);
+    furledJib.position.set(0, 4.62, -15.3);
+    furledJib.rotation.x = Math.PI * 0.5 + 0.33;
+    furledJib.castShadow = true;
+    this.root.add(furledJib);
+
+    // Dolphin striker spar hanging beneath bowsprit with martingale stays
+    const striker = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.055, 1.85, 8), darkOakMat);
+    striker.position.set(0, 3.38, -14.9);
+    striker.rotation.x = -0.18;
+    this.root.add(striker);
+
+    // Batch ALL static rigging cables, shrouds & ratlines into ONE InstancedMesh (massive draw call win!)
+    const cableMatrices: THREE.Matrix4[] = [];
+    const deadeyeMatrices: THREE.Matrix4[] = [];
+    const upVec = new THREE.Vector3(0, 1, 0);
+    const tmpDir = new THREE.Vector3();
+    const tmpMid = new THREE.Vector3();
+    const tmpQ = new THREE.Quaternion();
+    const tmpScale = new THREE.Vector3();
+
     const addCable = (a: THREE.Vector3, b: THREE.Vector3, radius = 0.022) => {
       const dist = a.distanceTo(b);
-      const geo = new THREE.CylinderGeometry(radius, radius, dist, 5);
-      const mesh = new THREE.Mesh(geo, ropeMat);
-      mesh.position.copy(a).add(b).multiplyScalar(0.5);
-      mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), b.clone().sub(a).normalize());
-      this.root.add(mesh);
+      if (dist < 0.01) return;
+      tmpMid.copy(a).add(b).multiplyScalar(0.5);
+      tmpDir.copy(b).sub(a).normalize();
+      tmpQ.setFromUnitVectors(upVec, tmpDir);
+      tmpScale.set(radius, dist, radius);
+      cableMatrices.push(new THREE.Matrix4().compose(tmpMid, tmpQ, tmpScale));
     };
 
     const mainTop = new THREE.Vector3(0, 19.8, -2.2);
@@ -888,23 +1114,39 @@ export class MeridianShip {
     const foreMid = new THREE.Vector3(0, 11.8, -7.75);
     const spritTip = new THREE.Vector3(0, 5.65, -18.2);
     const spritMid = new THREE.Vector3(0, 4.75, -15.4);
+    const strikerTip = new THREE.Vector3(0, 2.45, -14.75);
 
-    // Longitudinal stays
-    addCable(foreTop, spritTip, 0.025);
+    // Longitudinal & martingale stays
+    addCable(foreTop, spritTip, 0.026);
     addCable(foreMid, spritMid, 0.028);
+    addCable(spritTip, strikerTip, 0.018);
+    addCable(strikerTip, new THREE.Vector3(0, 2.1, -12.6), 0.02);
     addCable(mainTop, foreTop, 0.024);
     addCable(mainMid, foreMid, 0.028);
     addCable(mainTop, new THREE.Vector3(0, 4.2, 9.9), 0.024);
 
-    // Lateral shrouds + ratlines on port & starboard for both masts
+    // Lateral shrouds, wooden deadeye blocks at chainplates & horizontal ratlines on both masts
     for (const side of [-1, 1]) {
       const mainChainZ = [-1.4, -2.2, -3.0];
       for (const cz of mainChainZ) {
-        const bottom = new THREE.Vector3(side * (MeridianShip.getHalfWidth(cz) - 0.12), 2.95, cz);
-        addCable(bottom, new THREE.Vector3(side * 0.25, 13.6, -2.2), 0.022);
+        const bx = side * (MeridianShip.getHalfWidth(cz) - 0.12);
+        const bottom = new THREE.Vector3(bx, 2.95, cz);
+        addCable(bottom, new THREE.Vector3(side * 0.25, 13.6, -2.2), 0.024);
+        // Twin wooden deadeye pulley blocks at bulwark chainplate
+        deadeyeMatrices.push(
+          new THREE.Matrix4().compose(
+            new THREE.Vector3(bx, 3.05, cz),
+            new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0, Math.PI * 0.5)),
+            new THREE.Vector3(1, 1, 1)
+          ),
+          new THREE.Matrix4().compose(
+            new THREE.Vector3(bx - side * 0.04, 3.42, cz),
+            new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0, Math.PI * 0.5)),
+            new THREE.Vector3(0.95, 0.95, 0.95)
+          )
+        );
       }
 
-      // Horizontal ratline rungs on mainmast shrouds
       for (let r = 1; r <= 12; r++) {
         const f = r / 13;
         const p1 = new THREE.Vector3(side * (MeridianShip.getHalfWidth(-1.4) - 0.12), 2.95, -1.4).lerp(
@@ -915,14 +1157,86 @@ export class MeridianShip {
           new THREE.Vector3(side * 0.25, 13.6, -2.2),
           f
         );
-        addCable(p1, p2, 0.011);
+        addCable(p1, p2, 0.012);
       }
 
       const foreChainZ = [-7.1, -7.8, -8.5];
       for (const cz of foreChainZ) {
-        const bottom = new THREE.Vector3(side * (MeridianShip.getHalfWidth(cz) - 0.12), 3.45, cz);
-        addCable(bottom, new THREE.Vector3(side * 0.22, 11.8, -7.75), 0.02);
+        const bx = side * (MeridianShip.getHalfWidth(cz) - 0.12);
+        const bottom = new THREE.Vector3(bx, 3.45, cz);
+        addCable(bottom, new THREE.Vector3(side * 0.22, 11.8, -7.75), 0.022);
+        deadeyeMatrices.push(
+          new THREE.Matrix4().compose(
+            new THREE.Vector3(bx, 3.55, cz),
+            new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0, Math.PI * 0.5)),
+            new THREE.Vector3(0.9, 0.9, 0.9)
+          )
+        );
       }
+      for (let r = 1; r <= 9; r++) {
+        const f = r / 10;
+        const p1 = new THREE.Vector3(side * (MeridianShip.getHalfWidth(-7.1) - 0.12), 3.45, -7.1).lerp(
+          new THREE.Vector3(side * 0.22, 11.8, -7.75),
+          f
+        );
+        const p2 = new THREE.Vector3(side * (MeridianShip.getHalfWidth(-8.5) - 0.12), 3.45, -8.5).lerp(
+          new THREE.Vector3(side * 0.22, 11.8, -7.75),
+          f
+        );
+        addCable(p1, p2, 0.011);
+      }
+    }
+
+    this.addInstancedBatch(new THREE.CylinderGeometry(1, 1, 1, 5), ropeMat, cableMatrices, false, false);
+    this.addInstancedBatch(new THREE.CylinderGeometry(0.11, 0.11, 0.08, 10), trimOakMat, deadeyeMatrices, true, false);
+
+    // Fife rails & instanced belaying pins around Mainmast & Foremast
+    const pinMatrices: THREE.Matrix4[] = [];
+    const buildFifeRail = (mz: number, baseY: number, halfSpan: number) => {
+      for (const side of [-1, 1]) {
+        const railBar = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.1, halfSpan * 2), trimOakMat);
+        railBar.position.set(side * 0.62, baseY + 0.84, mz);
+        railBar.castShadow = true;
+        this.root.add(railBar);
+        for (const pz of [-halfSpan + 0.1, halfSpan - 0.1]) {
+          const post = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.055, 0.86, 8), darkOakMat);
+          post.position.set(side * 0.62, baseY + 0.43, mz + pz);
+          this.root.add(post);
+        }
+        for (let p = -2; p <= 2; p++) {
+          pinMatrices.push(
+            new THREE.Matrix4().compose(
+              new THREE.Vector3(side * 0.62, baseY + 0.86, mz + p * 0.22),
+              new THREE.Quaternion(),
+              new THREE.Vector3(1, 1, 1)
+            )
+          );
+        }
+      }
+    };
+    buildFifeRail(-2.2, MeridianShip.MAIN_DECK_Y, 0.68);
+    buildFifeRail(-7.75, MeridianShip.FORECASTLE_Y, 0.58);
+    this.addInstancedBatch(new THREE.CylinderGeometry(0.018, 0.012, 0.34, 6), brassMat, pinMatrices, false, false);
+
+    // Gently swaying hanging halyards & wooden tackle pulley blocks beneath the yardarms!
+    const hangingSpecs: Array<[number, number, number, number, number]> = [
+      [-1.75, MeridianShip.MAIN_DECK_Y + 6.7, -2.4, 3.8, 0.0],
+      [1.85, MeridianShip.MAIN_DECK_Y + 6.7, -2.4, 3.6, 1.4],
+      [-1.35, MeridianShip.FORECASTLE_Y + 5.6, -7.95, 3.1, 2.5],
+      [1.45, MeridianShip.FORECASTLE_Y + 5.6, -7.95, 3.3, 3.9],
+    ];
+    for (const [hx, hy, hz, len, phase] of hangingSpecs) {
+      const pivot = new THREE.Group();
+      pivot.position.set(hx, hy, hz);
+      const line = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, len, 5), ropeMat);
+      line.position.y = -len * 0.5;
+      const pulley = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.19, 0.08), trimOakMat);
+      pulley.position.y = -len;
+      const hook = new THREE.Mesh(new THREE.TorusGeometry(0.045, 0.012, 6, 10), ironMat);
+      hook.position.y = -len - 0.12;
+      pivot.add(line, pulley, hook);
+      this.root.add(pivot);
+      this.swayingRigs.push({ pivot, phase, ampZ: 0.045, ampX: 0.025, speed: 1.15 });
     }
 
     // Fluttering crimson-and-gold expedition pennant atop the foremast
@@ -972,14 +1286,17 @@ export class MeridianShip {
     this.root.add(mast);
     this.cameraColliders.push(mast);
 
-    // Iron hoop bands around the mast
+    // Instanced wrought-iron hoop bands around the mast (1 draw call!)
+    const hoopMats: THREE.Matrix4[] = [];
+    const qId = new THREE.Quaternion();
     for (let h = 1.6; h < height - 1.5; h += 2.6) {
       const frac = h / height;
       const rad = THREE.MathUtils.lerp(baseRadius, baseRadius * 0.42, frac) + 0.015;
-      const band = new THREE.Mesh(new THREE.CylinderGeometry(rad, rad, 0.14, 12), ironMat);
-      band.position.set(x, baseY + h, z);
-      this.root.add(band);
+      hoopMats.push(
+        new THREE.Matrix4().compose(new THREE.Vector3(x, baseY + h, z), qId, new THREE.Vector3(rad, 1, rad))
+      );
     }
+    this.addInstancedBatch(new THREE.CylinderGeometry(1, 1, 0.14, 12), ironMat, hoopMats, false, false);
 
     // Wooden crow's nest lookout platform
     const nestY = baseY + height * 0.58;
@@ -1177,6 +1494,77 @@ export class MeridianShip {
     return group;
   }
 
+  /**
+   * Task 3 landmark: Brass navigation instruments stand (sextant, meridian globe, sandglass, dividers)
+   * positioned cleanly beside the Cartographer's Table on starboard midships.
+   */
+  private buildNavigationInstrumentStand(
+    darkOakMat: THREE.Material,
+    trimOakMat: THREE.Material,
+    brassMat: THREE.Material
+  ): THREE.Object3D {
+    const group = new THREE.Group();
+    group.position.set(1.38, MeridianShip.MAIN_DECK_Y, 0.72);
+    group.rotation.y = -0.45;
+
+    // Turned oak navigator's pedestal table
+    const col = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.18, 0.86, 10), darkOakMat);
+    col.position.y = 0.43;
+    col.castShadow = true;
+    const top = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.34, 0.07, 16), trimOakMat);
+    top.position.y = 0.88;
+    top.castShadow = true;
+    top.receiveShadow = true;
+    const brassRim = new THREE.Mesh(new THREE.TorusGeometry(0.36, 0.014, 8, 24), brassMat);
+    brassRim.rotation.x = Math.PI * 0.5;
+    brassRim.position.y = 0.89;
+    group.add(col, top, brassRim);
+
+    // Antique nautical globe in tilted brass meridian ring
+    const globeStand = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.09, 0.08, 10), brassMat);
+    globeStand.position.set(-0.1, 0.95, -0.05);
+    const globeMat = new THREE.MeshStandardMaterial({ color: '#c4ab7e', roughness: 0.65, metalness: 0.12 });
+    const globe = new THREE.Mesh(new THREE.SphereGeometry(0.125, 16, 14), globeMat);
+    globe.position.set(-0.1, 1.13, -0.05);
+    const meridianRing = new THREE.Mesh(new THREE.TorusGeometry(0.145, 0.011, 8, 20), brassMat);
+    meridianRing.position.set(-0.1, 1.13, -0.05);
+    meridianRing.rotation.z = 0.38;
+    group.add(globeStand, globe, meridianRing);
+
+    // Brass marine sextant arc resting beside the globe
+    const sextantArc = new THREE.Mesh(new THREE.TorusGeometry(0.11, 0.011, 6, 14, Math.PI * 0.45), brassMat);
+    sextantArc.position.set(0.12, 0.95, 0.08);
+    sextantArc.rotation.x = Math.PI * 0.5;
+    sextantArc.rotation.z = -0.5;
+    const sextantArm = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.016, 0.022), brassMat);
+    sextantArm.position.set(0.14, 0.955, 0.09);
+    sextantArm.rotation.y = 0.35;
+    group.add(sextantArc, sextantArm);
+
+    // Brass & glass marine sandglass / chronometer
+    const glassMat = new THREE.MeshStandardMaterial({
+      color: '#e6d6b5',
+      roughness: 0.18,
+      metalness: 0.1,
+      transparent: true,
+      opacity: 0.78,
+    });
+    const hgTop = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.016, 10), brassMat);
+    hgTop.position.set(0.08, 1.07, -0.14);
+    const hgBot = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.016, 10), brassMat);
+    hgBot.position.set(0.08, 0.925, -0.14);
+    const hgBulb1 = new THREE.Mesh(new THREE.ConeGeometry(0.036, 0.068, 10), glassMat);
+    hgBulb1.rotation.x = Math.PI;
+    hgBulb1.position.set(0.08, 1.03, -0.14);
+    const hgBulb2 = new THREE.Mesh(new THREE.ConeGeometry(0.036, 0.068, 10), glassMat);
+    hgBulb2.position.set(0.08, 0.965, -0.14);
+    group.add(hgTop, hgBot, hgBulb1, hgBulb2);
+
+    this.root.add(group);
+    this.createHighlightRing('nav_instruments', 0.56, new THREE.Vector3(1.38, MeridianShip.MAIN_DECK_Y + 0.03, 0.72));
+    return group;
+  }
+
   private buildCaptainChest(
     darkOakMat: THREE.Material,
     brassMat: THREE.Material,
@@ -1235,16 +1623,32 @@ export class MeridianShip {
   private buildHelmAndCompass(
     trimOakMat: THREE.Material,
     brassMat: THREE.Material,
-    ironMat: THREE.Material
+    ironMat: THREE.Material,
+    ropeMat: THREE.Material
   ): THREE.Object3D {
     const group = new THREE.Group();
     group.position.set(0, MeridianShip.QUARTERDECK_Y, 8.15);
 
-    // Carved oak wheel pedestal
-    const base = new THREE.Mesh(new THREE.BoxGeometry(0.54, 1.05, 0.42), trimOakMat);
+    // Carved oak wheel pedestal & steering drum barrel with coiled tiller ropes
+    const base = new THREE.Mesh(new THREE.BoxGeometry(0.56, 1.05, 0.44), trimOakMat);
     base.position.y = 0.52;
     base.castShadow = true;
     group.add(base);
+
+    const steeringDrum = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.14, 0.42, 12), ropeMat);
+    steeringDrum.rotation.x = Math.PI * 0.5;
+    steeringDrum.position.set(0, 0.94, 0.0);
+    group.add(steeringDrum);
+
+    // Tiller lines angling down through brass deck sheaves on port & starboard
+    for (const sx of [-1, 1]) {
+      const tillerRope = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 1.08, 6), ropeMat);
+      tillerRope.position.set(sx * 0.34, 0.48, 0.0);
+      tillerRope.rotation.z = sx * 0.38;
+      const sheave = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.05, 10), brassMat);
+      sheave.position.set(sx * 0.52, 0.03, 0.0);
+      group.add(tillerRope, sheave);
+    }
 
     // Ship's spoked wooden & brass wheel
     const wheel = new THREE.Group();
@@ -1391,107 +1795,240 @@ export class MeridianShip {
     darkOakMat: THREE.Material,
     trimOakMat: THREE.Material,
     ironMat: THREE.Material,
-    ropeMat: THREE.Material
-  ): void {
-    // Oak barrels clustered naturally along the bulwarks
+    brassMat: THREE.Material,
+    ropeMat: THREE.Material,
+    crateMat: THREE.Material,
+    sailMat: THREE.Material
+  ): { supplyCrates: THREE.Object3D; anchorCapstan: THREE.Object3D } {
+    // 1. Weathered oak barrels with instanced iron hoops clustered along bulwarks
     const barrelCoords: Array<[number, number, number]> = [
       [-2.75, MeridianShip.MAIN_DECK_Y, 2.55],
       [-2.62, MeridianShip.MAIN_DECK_Y, 3.25],
       [2.72, MeridianShip.MAIN_DECK_Y, -0.45],
       [2.52, MeridianShip.MAIN_DECK_Y, -1.15],
       [-2.42, MeridianShip.MAIN_DECK_Y, -4.75],
+      [2.25, MeridianShip.MAIN_DECK_Y, -4.95],
     ];
+    const barrelMatrices: THREE.Matrix4[] = [];
+    const hoopMatrices: THREE.Matrix4[] = [];
+    const qId = new THREE.Quaternion();
+    const vOne = new THREE.Vector3(1, 1, 1);
     for (const [bx, by, bz] of barrelCoords) {
-      const barrel = new THREE.Group();
-      barrel.position.set(bx, by, bz);
-      const body = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.27, 0.82, 12), trimOakMat);
-      body.position.y = 0.41;
-      body.castShadow = true;
-      body.receiveShadow = true;
-      barrel.add(body);
-      for (const hy of [0.18, 0.64]) {
-        const hoop = new THREE.Mesh(new THREE.CylinderGeometry(0.305, 0.305, 0.045, 12), ironMat);
-        hoop.position.y = hy;
-        barrel.add(hoop);
-      }
-      this.root.add(barrel);
+      barrelMatrices.push(new THREE.Matrix4().compose(new THREE.Vector3(bx, by + 0.41, bz), qId, vOne));
+      hoopMatrices.push(
+        new THREE.Matrix4().compose(new THREE.Vector3(bx, by + 0.18, bz), qId, vOne),
+        new THREE.Matrix4().compose(new THREE.Vector3(bx, by + 0.64, bz), qId, vOne)
+      );
     }
+    this.addInstancedBatch(new THREE.CylinderGeometry(0.3, 0.27, 0.82, 12), trimOakMat, barrelMatrices, true, true);
+    this.addInstancedBatch(new THREE.CylinderGeometry(0.306, 0.306, 0.045, 12), ironMat, hoopMatrices, false, false);
 
-    // Expedition supply crates on starboard side
-    const crates: Array<[number, number, number, number, number]> = [
-      [2.58, MeridianShip.MAIN_DECK_Y, 2.4, 0.85, 0.14],
-      [2.55, MeridianShip.MAIN_DECK_Y, 3.35, 0.72, -0.22],
-      [2.45, MeridianShip.MAIN_DECK_Y + 0.72, 2.65, 0.56, 0.42],
+    // 2. Interactive Expedition Supply Crates & Tarpaulin Cargo Cluster on Starboard Main Deck
+    const supplyCrates = new THREE.Group();
+    supplyCrates.position.set(2.48, MeridianShip.MAIN_DECK_Y, 2.75);
+    const crateSpecs: Array<[number, number, number, number, number]> = [
+      [0.08, 0, -0.34, 0.86, 0.14],
+      [0.06, 0, 0.56, 0.74, -0.22],
+      [-0.04, 0.78, -0.05, 0.56, 0.42],
     ];
-    for (const [cx, cy, cz, size, rot] of crates) {
-      const crate = new THREE.Mesh(new THREE.BoxGeometry(size, size, size), darkOakMat);
+    for (const [cx, cy, cz, size, rot] of crateSpecs) {
+      const crate = new THREE.Mesh(new THREE.BoxGeometry(size, size, size), crateMat);
       crate.position.set(cx, cy + size * 0.5, cz);
       crate.rotation.y = rot;
       crate.castShadow = true;
       crate.receiveShadow = true;
-      this.root.add(crate);
+      supplyCrates.add(crate);
+    }
+    // Folded spare expedition canvas tarpaulin & brass-sealed manifest chest atop crate
+    const tarp = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.1, 0.48), sailMat);
+    tarp.position.set(0.06, 0.79, 0.56);
+    tarp.rotation.y = -0.15;
+    tarp.castShadow = true;
+    const brassTag = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.015, 0.1), brassMat);
+    brassTag.position.set(-0.04, 1.35, -0.05);
+    brassTag.rotation.y = 0.42;
+    supplyCrates.add(tarp, brassTag);
+    this.root.add(supplyCrates);
+    this.createHighlightRing('supply_crates', 0.96, new THREE.Vector3(2.48, MeridianShip.MAIN_DECK_Y + 0.03, 2.75));
+
+    // 3. Copper & Oak Ship's Bilge Pump beside the Mainmast
+    const pumpGroup = new THREE.Group();
+    pumpGroup.position.set(1.15, MeridianShip.MAIN_DECK_Y, -2.35);
+    pumpGroup.rotation.y = -0.4;
+    const pumpBarrel = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.15, 1.05, 10), darkOakMat);
+    pumpBarrel.position.y = 0.52;
+    pumpBarrel.castShadow = true;
+    const pumpCollar = new THREE.Mesh(new THREE.CylinderGeometry(0.135, 0.135, 0.12, 10), brassMat);
+    pumpCollar.position.y = 0.92;
+    const pumpSpout = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.045, 0.32, 8), brassMat);
+    pumpSpout.rotation.z = Math.PI * 0.42;
+    pumpSpout.position.set(0.18, 0.74, 0);
+    const pumpLever = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.85, 8), ironMat);
+    pumpLever.rotation.z = -1.1;
+    pumpLever.position.set(-0.18, 1.08, 0);
+    pumpGroup.add(pumpBarrel, pumpCollar, pumpSpout, pumpLever);
+    this.root.add(pumpGroup);
+
+    // 4. Stowed spare wooden spar along port scuppers + heavy timber deck cleats/bollards
+    const spareSpar = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.1, 4.4, 8), darkOakMat);
+    spareSpar.rotation.x = Math.PI * 0.5;
+    spareSpar.position.set(-2.95, MeridianShip.MAIN_DECK_Y + 0.12, -1.6);
+    spareSpar.castShadow = true;
+    this.root.add(spareSpar);
+
+    const cleatCoords: Array<[number, number, number]> = [
+      [-2.85, MeridianShip.MAIN_DECK_Y, 0.4],
+      [2.85, MeridianShip.MAIN_DECK_Y, 0.4],
+      [-2.15, MeridianShip.FORECASTLE_Y, -9.1],
+      [2.15, MeridianShip.FORECASTLE_Y, -9.1],
+      [-2.55, MeridianShip.QUARTERDECK_Y, 8.3],
+      [2.55, MeridianShip.QUARTERDECK_Y, 8.3],
+    ];
+    for (const [cx, cy, cz] of cleatCoords) {
+      const cleatBase = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.18, 0.34), ironMat);
+      cleatBase.position.set(cx, cy + 0.09, cz);
+      const cleatTop = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.07, 0.54), ironMat);
+      cleatTop.position.set(cx, cy + 0.2, cz);
+      this.root.add(cleatBase, cleatTop);
     }
 
-    // Coiled mooring ropes on deck
+    // 5. Instanced coiled mooring ropes on deck (3 concentric rings per coil in 1 draw call!)
     const ropeCoils: Array<[number, number, number]> = [
       [-1.9, MeridianShip.MAIN_DECK_Y, -3.5],
       [1.85, MeridianShip.MAIN_DECK_Y, -5.1],
       [-1.35, MeridianShip.FORECASTLE_Y, -8.8],
+      [1.55, MeridianShip.QUARTERDECK_Y, 7.6],
     ];
+    const coilMatrices: THREE.Matrix4[] = [];
+    const qFlat = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI * 0.5);
     for (const [rx, ry, rz] of ropeCoils) {
       for (let ring = 0; ring < 3; ring++) {
-        const coil = new THREE.Mesh(new THREE.TorusGeometry(0.24 - ring * 0.055, 0.042, 7, 16), ropeMat);
-        coil.rotation.x = Math.PI * 0.5;
-        coil.position.set(rx, ry + 0.042 + ring * 0.032, rz);
-        this.root.add(coil);
+        const s = 1 - ring * 0.22;
+        coilMatrices.push(
+          new THREE.Matrix4().compose(new THREE.Vector3(rx, ry + 0.042 + ring * 0.032, rz), qFlat, new THREE.Vector3(s, s, 1))
+        );
       }
     }
+    this.addInstancedBatch(new THREE.TorusGeometry(0.24, 0.042, 7, 16), ropeMat, coilMatrices, false, true);
 
-    // Wooden anchor capstan on the forecastle
-    const capstan = new THREE.Group();
-    capstan.position.set(0, MeridianShip.FORECASTLE_Y, -9.55);
-    const drum = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.36, 0.88, 10), trimOakMat);
+    // 6. Interactive Wooden & Iron Anchor Capstan + Forged Linked Iron Anchor Chain + Admiralty Anchor!
+    const anchorCapstan = new THREE.Group();
+    anchorCapstan.position.set(0, MeridianShip.FORECASTLE_Y, -9.55);
+
+    const capstanDrumGroup = new THREE.Group();
+    const drum = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.36, 0.88, 12), trimOakMat);
     drum.position.y = 0.44;
     drum.castShadow = true;
-    const head = new THREE.Mesh(new THREE.CylinderGeometry(0.38, 0.36, 0.2, 10), darkOakMat);
+    const ironRing = new THREE.Mesh(new THREE.CylinderGeometry(0.37, 0.39, 0.1, 12), ironMat);
+    ironRing.position.y = 0.06;
+    const head = new THREE.Mesh(new THREE.CylinderGeometry(0.38, 0.36, 0.22, 12), darkOakMat);
     head.position.y = 0.92;
-    capstan.add(drum, head);
+    const brassCap = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.28, 0.06, 12), brassMat);
+    brassCap.position.y = 1.05;
+    capstanDrumGroup.add(drum, ironRing, head, brassCap);
     for (let i = 0; i < 4; i++) {
-      const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 1.35, 6), trimOakMat);
+      const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 1.38, 6), trimOakMat);
       bar.rotation.z = Math.PI * 0.5;
       bar.rotation.y = (i * Math.PI) / 4;
       bar.position.y = 0.92;
-      capstan.add(bar);
+      capstanDrumGroup.add(bar);
     }
-    this.root.add(capstan);
+    this.capstanDrumGroup = capstanDrumGroup;
+    anchorCapstan.add(capstanDrumGroup);
+    this.root.add(anchorCapstan);
+    this.createHighlightRing('anchor_capstan', 0.78, new THREE.Vector3(0, MeridianShip.FORECASTLE_Y + 0.03, -9.55));
+
+    // Instanced forged iron anchor chain running from capstan across forecastle through starboard hawsepipe!
+    const chainPts = [
+      new THREE.Vector3(0.35, MeridianShip.FORECASTLE_Y + 0.16, -9.55),
+      new THREE.Vector3(0.85, MeridianShip.FORECASTLE_Y + 0.05, -9.95),
+      new THREE.Vector3(1.22, MeridianShip.FORECASTLE_Y + 0.05, -10.55),
+      new THREE.Vector3(1.48, MeridianShip.FORECASTLE_Y + 0.32, -10.85),
+      new THREE.Vector3(1.62, MeridianShip.FORECASTLE_Y - 0.15, -10.95),
+      new THREE.Vector3(1.68, MeridianShip.FORECASTLE_Y - 1.35, -10.95),
+    ];
+    const chainCurve = new THREE.CatmullRomCurve3(chainPts);
+    const chainSamples = 46;
+    const chainMatrices: THREE.Matrix4[] = [];
+    const tmpTan = new THREE.Vector3();
+    const qBase = new THREE.Quaternion();
+    const qTwist = new THREE.Quaternion();
+    for (let i = 0; i < chainSamples; i++) {
+      const u = i / (chainSamples - 1);
+      const pt = chainCurve.getPoint(u);
+      chainCurve.getTangent(u, tmpTan);
+      qBase.setFromUnitVectors(new THREE.Vector3(0, 1, 0), tmpTan);
+      qTwist.setFromAxisAngle(new THREE.Vector3(0, 1, 0), (i % 2) * (Math.PI * 0.5));
+      qBase.multiply(qTwist);
+      chainMatrices.push(new THREE.Matrix4().compose(pt, qBase.clone(), new THREE.Vector3(1, 1.35, 1)));
+    }
+    this.addInstancedBatch(new THREE.TorusGeometry(0.055, 0.018, 6, 10), ironMat, chainMatrices, true, false);
+
+    // Forged Admiralty Anchor hung over the starboard bow cathead!
+    const cathead = new THREE.Mesh(new THREE.BoxGeometry(0.85, 0.18, 0.22), darkOakMat);
+    cathead.position.set(1.42, MeridianShip.FORECASTLE_Y + 0.72, -10.65);
+    cathead.rotation.y = 0.35;
+    cathead.castShadow = true;
+    this.root.add(cathead);
+
+    const anchorGroup = new THREE.Group();
+    anchorGroup.position.set(1.76, MeridianShip.FORECASTLE_Y - 0.2, -10.75);
+    anchorGroup.rotation.y = 0.35;
+    const shank = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.055, 1.65, 8), ironMat);
+    const stock = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.14, 1.15), darkOakMat);
+    stock.position.y = 0.65;
+    const anchorRing = new THREE.Mesh(new THREE.TorusGeometry(0.13, 0.025, 8, 16), ironMat);
+    anchorRing.position.y = 0.92;
+    const crown = new THREE.Mesh(new THREE.TorusGeometry(0.46, 0.042, 8, 18, Math.PI), ironMat);
+    crown.rotation.z = Math.PI;
+    crown.position.y = -0.35;
+    for (const sx of [-1, 1]) {
+      const fluke = new THREE.Mesh(new THREE.ConeGeometry(0.14, 0.28, 4), ironMat);
+      fluke.position.set(sx * 0.46, -0.28, 0);
+      fluke.rotation.z = -sx * 0.35;
+      anchorGroup.add(fluke);
+    }
+    anchorGroup.add(shank, stock, anchorRing, crown);
+    this.root.add(anchorGroup);
+
+    return { supplyCrates, anchorCapstan };
   }
 
-  private buildLanterns(brassMat: THREE.Material): void {
-    const lanternSpecs: Array<{ pos: [number, number, number]; hasLight: boolean; scale?: number }> = [
-      { pos: [-1.45, MeridianShip.MAIN_DECK_Y + 1.15, 6.22], hasLight: true }, // Cabin port lantern
-      { pos: [1.45, MeridianShip.MAIN_DECK_Y + 1.15, 6.22], hasLight: false }, // Cabin starboard lantern
+  private buildLanterns(brassMat: THREE.Material, ironMat: THREE.Material): void {
+    const lanternSpecs: Array<{ pos: [number, number, number]; hasLight: boolean; scale?: number; bracketDir?: number }> = [
+      { pos: [-1.45, MeridianShip.MAIN_DECK_Y + 1.15, 6.22], hasLight: true, bracketDir: 1 }, // Cabin port lantern
+      { pos: [1.45, MeridianShip.MAIN_DECK_Y + 1.15, 6.22], hasLight: false, bracketDir: 1 }, // Cabin starboard lantern
       { pos: [0.35, MeridianShip.MAIN_DECK_Y + 2.55, -2.2], hasLight: true }, // Mainmast deck lantern
-      { pos: [-2.15, MeridianShip.QUARTERDECK_Y + 1.4, 9.95], hasLight: false, scale: 1.2 }, // Stern port
-      { pos: [0, MeridianShip.QUARTERDECK_Y + 1.55, 10.1], hasLight: true, scale: 1.35 }, // Grand stern lantern
-      { pos: [2.15, MeridianShip.QUARTERDECK_Y + 1.4, 9.95], hasLight: false, scale: 1.2 }, // Stern starboard
+      { pos: [-2.15, MeridianShip.QUARTERDECK_Y + 1.4, 9.95], hasLight: false, scale: 1.2, bracketDir: -1 }, // Stern port
+      { pos: [0, MeridianShip.QUARTERDECK_Y + 1.55, 10.1], hasLight: true, scale: 1.35, bracketDir: -1 }, // Grand stern lantern
+      { pos: [2.15, MeridianShip.QUARTERDECK_Y + 1.4, 9.95], hasLight: false, scale: 1.2, bracketDir: -1 }, // Stern starboard
       { pos: [1.35, MeridianShip.FORECASTLE_Y + 1.25, -9.2], hasLight: false }, // Forecastle bow lantern
     ];
 
+    const sharedGlassMat = new THREE.MeshStandardMaterial({
+      color: '#ffe0a3',
+      emissive: '#ff9c38',
+      emissiveIntensity: 2.3,
+      roughness: 0.2,
+    });
+
     for (const spec of lanternSpecs) {
       const s = spec.scale ?? 1;
+
+      // Wrought-iron hanging wall bracket / post supporting each lantern realistically
+      if (spec.bracketDir) {
+        const bracket = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.04, 0.34 * s), ironMat);
+        bracket.position.set(spec.pos[0], spec.pos[1] + 0.16 * s, spec.pos[2] + spec.bracketDir * 0.16 * s);
+        this.root.add(bracket);
+      }
+
       const pivot = new THREE.Group();
       pivot.position.set(spec.pos[0], spec.pos[1], spec.pos[2]);
 
       const cap = new THREE.Mesh(new THREE.ConeGeometry(0.16 * s, 0.16 * s, 6), brassMat);
       cap.position.y = 0.08 * s;
 
-      const glassMat = new THREE.MeshStandardMaterial({
-        color: '#ffe0a3',
-        emissive: '#ff9c38',
-        emissiveIntensity: 2.3,
-        roughness: 0.2,
-      });
-      const glass = new THREE.Mesh(new THREE.CylinderGeometry(0.11 * s, 0.09 * s, 0.24 * s, 6), glassMat);
+      const glass = new THREE.Mesh(new THREE.CylinderGeometry(0.11 * s, 0.09 * s, 0.24 * s, 6), sharedGlassMat);
       glass.position.y = -0.1 * s;
       this.lanternMeshes.push(glass);
 

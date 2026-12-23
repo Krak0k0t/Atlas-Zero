@@ -20,7 +20,7 @@ export interface GameEventMap {
   'world:resetPlayer': Record<string, never>;
   'toast:show': { title: string; message: string; kind?: 'info' | 'discovery' | 'warning' };
   'telemetry:updated': PerformanceTelemetry;
-  'audio:sfx': { effect: 'bell' | 'parchment' | 'click' | 'footstep' | 'spyglass' };
+  'audio:sfx': { effect: 'bell' | 'parchment' | 'click' | 'footstep' | 'spyglass' | 'creak' };
 }
 
 type Listener<T> = (payload: T) => void;

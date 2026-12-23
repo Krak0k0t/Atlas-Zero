@@ -16,6 +16,7 @@ export class AudioManager {
   private readonly unsubs: Array<() => void> = [];
   private readonly activeNodes: AudioNode[] = [];
   private readonly stoppableSources: AudioScheduledSourceNode[] = [];
+  private creakIntervalId: number | null = null;
 
   constructor(bus: EventBus, initialVolume: number) {
     this.volume = initialVolume;
@@ -58,6 +59,13 @@ export class AudioManager {
       this.ambientGain.connect(this.masterGain);
 
       this.setupOceanAndWind(this.ctx, this.ambientGain);
+      this.creakIntervalId = window.setInterval(() => {
+        if (!this.disposed && !this.paused && !document.hidden && this.volume > 0.04) {
+          if (Math.random() < 0.65) {
+            this.playEffect('creak');
+          }
+        }
+      }, 7800);
       this.initialized = true;
       this.applyGain();
     } catch {
@@ -164,13 +172,36 @@ export class AudioManager {
     );
   }
 
-  public playEffect(effect: 'bell' | 'parchment' | 'click' | 'footstep' | 'spyglass'): void {
+  public playEffect(effect: 'bell' | 'parchment' | 'click' | 'footstep' | 'spyglass' | 'creak'): void {
     if (!this.ctx || !this.masterGain || this.volume <= 0.01) return;
     if (this.ctx.state === 'suspended') {
       void this.ctx.resume().catch(() => undefined);
     }
 
     const now = this.ctx.currentTime;
+
+    if (effect === 'creak') {
+      // Subtle low-resonance oak hull / timber groan (warm, organic, never jarring)
+      const osc = this.ctx.createOscillator();
+      const filter = this.ctx.createBiquadFilter();
+      const g = this.ctx.createGain();
+      osc.type = 'sawtooth';
+      const baseF = 62 + Math.random() * 24;
+      osc.frequency.setValueAtTime(baseF, now);
+      osc.frequency.exponentialRampToValueAtTime(baseF * 0.72, now + 0.55);
+      filter.type = 'bandpass';
+      filter.frequency.setValueAtTime(210 + Math.random() * 80, now);
+      filter.Q.value = 6.5;
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.exponentialRampToValueAtTime(0.038, now + 0.14);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.62);
+      osc.connect(filter);
+      filter.connect(g);
+      g.connect(this.masterGain);
+      osc.start(now);
+      osc.stop(now + 0.68);
+      return;
+    }
 
     if (effect === 'bell') {
       // Metallic bronze ship's bell using inharmonic partials
@@ -244,6 +275,10 @@ export class AudioManager {
   public dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    if (this.creakIntervalId !== null) {
+      window.clearInterval(this.creakIntervalId);
+      this.creakIntervalId = null;
+    }
     for (const unsub of this.unsubs) unsub();
     this.unsubs.length = 0;
 

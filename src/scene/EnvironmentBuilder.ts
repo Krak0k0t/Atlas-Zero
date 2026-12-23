@@ -415,16 +415,21 @@ export class EnvironmentBuilder {
         float crispGlint = pow(NdotH, 480.0) * 3.8;
         color += uSunColor * (broadSpec + crispGlint) * smoothstep(-0.02, 0.14, L.y);
 
-        // Subtle soft sea-foam ring lapping around the Meridian's wooden hull
+        // Subtle soft sea-foam ring lapping around the Meridian's wooden hull & distant shoreline cliffs
         vec2 shipRel = vWorldPos.xz / vec2(4.2, 13.5);
         float shipEll = length(shipRel);
-        float hullFoam = smoothstep(1.28, 0.96, shipEll) * smoothstep(0.75, 0.95, shipEll);
-        float foamNoise = noise(vWorldPos.xz * 1.4 + uTime * 0.65);
-        float foamMask = hullFoam * smoothstep(0.32, 0.72, foamNoise) * 0.55;
+        float hullFoam = smoothstep(1.32, 0.96, shipEll) * smoothstep(0.75, 0.95, shipEll);
+        float foamNoise = noise(vWorldPos.xz * 1.45 + vec2(uTime * 0.62, -uTime * 0.35));
+        float foamMask = hullFoam * smoothstep(0.30, 0.70, foamNoise) * 0.58;
+
+        // Animated coastal surf foam washing softly along the crescent shoreline & rocky stacks
+        float shoreBand = smoothstep(-105.0, -138.0, vWorldPos.z) * smoothstep(-195.0, -142.0, vWorldPos.z);
+        float surfWave = sin(vWorldPos.z * 0.42 + uTime * 1.35 + foamNoise * 3.0) * 0.5 + 0.5;
+        foamMask += shoreBand * smoothstep(0.55, 0.92, surfWave) * 0.24;
 
         // Subtle crest whitecaps on stronger swells
-        foamMask += smoothstep(0.76, 0.92, hC) * smoothstep(260.0, 20.0, camDist) * 0.12;
-        color = mix(color, mix(vec3(0.92, 0.95, 0.97), uSkyHorizon, 0.35), clamp(foamMask, 0.0, 0.65));
+        foamMask += smoothstep(0.75, 0.92, hC) * smoothstep(260.0, 20.0, camDist) * 0.14;
+        color = mix(color, mix(vec3(0.92, 0.95, 0.97), uSkyHorizon, 0.35), clamp(foamMask, 0.0, 0.68));
 
         // Seamless exponential atmospheric fog matching THREE.FogExp2
         float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * camDist * camDist);

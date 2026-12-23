@@ -16,7 +16,10 @@ export function registerMeridianInteractables(
   cameraController: CameraController,
   bus: EventBus
 ): void {
-  const openInspect = (content: InspectContent, sfx: 'parchment' | 'bell' | 'click' = 'parchment') => {
+  const openInspect = (
+    content: InspectContent,
+    sfx: 'parchment' | 'bell' | 'click' | 'creak' = 'parchment'
+  ) => {
     bus.emit('audio:sfx', { effect: sfx });
     const unlockedNew = journal.unlockDiscovery(content.journalEntryId, content.objectiveId);
     bus.emit('interaction:inspect', { content });
@@ -137,6 +140,7 @@ export function registerMeridianInteractables(
     },
     setHighlighted: (active) => ship.setHighlight('helm', active),
     onInteract: () => {
+      ship.triggerHelmSpin();
       openInspect(
         {
           id: 'helm',
@@ -153,7 +157,7 @@ export function registerMeridianInteractables(
           journalEntryId: 'entry_helm_compass',
           objectiveId: 'obj_check_helm',
         },
-        'click'
+        'creak'
       );
     },
   });
@@ -188,6 +192,104 @@ export function registerMeridianInteractables(
           objectiveId: 'obj_ship_log',
         },
         'bell'
+      );
+    },
+  });
+
+  // 6. Navigation Instruments Stand (Sextant, Meridian Globe & Sandglass)
+  interactions.register({
+    id: 'nav_instruments',
+    label: 'Навигационные приборы',
+    actionVerb: 'Осмотреть приборы',
+    object3D: ship.anchors.navInstruments,
+    radius: 2.5,
+    getWorldPosition: (target) => {
+      ship.anchors.navInstruments.getWorldPosition(target);
+      target.y += 1.05;
+      return target;
+    },
+    setHighlighted: (active) => ship.setHighlight('nav_instruments', active),
+    onInteract: () => {
+      openInspect(
+        {
+          id: 'nav_instruments',
+          title: 'Секстант, глобус и хронометр',
+          subtitle: 'Навигационная стойка · Центр палубы',
+          category: 'navigation',
+          body: [
+            'Латунный секстант и старинный глобус на дубовой стойке принадлежали капитану Эдриану Вейлу. На дуге секстанта выбиты нестандартные деления, смещённые на семь градусов от привычной сетки Эйдора.',
+            'По сфере глобуса тонкой золотой линией проложен неизвестный меридиан, ведущий прямо к белым полям за пределами Кальдеры — туда, куда тянется стрелка судового компаса.',
+            'Рядом стоят морские песочные часы: тонкая струйка песка замерла на середине колбы, словно время на палубе застыло в ночь исчезновения капитана.',
+          ],
+          quote: '«Если звёзды расходятся с картой — значит, не звёзды ошиблись.»',
+          journalEntryId: 'entry_nav_instruments',
+        },
+        'click'
+      );
+    },
+  });
+
+  // 7. Expedition Supply Crates & Wax-Sealed Cargo on Starboard Deck
+  interactions.register({
+    id: 'supply_crates',
+    label: 'Экспедиционные ящики',
+    actionVerb: 'Проверить груз',
+    object3D: ship.anchors.supplyCrates,
+    radius: 2.7,
+    getWorldPosition: (target) => {
+      ship.anchors.supplyCrates.getWorldPosition(target);
+      target.y += 0.85;
+      return target;
+    },
+    setHighlighted: (active) => ship.setHighlight('supply_crates', active),
+    onInteract: () => {
+      openInspect(
+        {
+          id: 'supply_crates',
+          title: 'Экспедиционные ящики «MERIDIAN · IV»',
+          subtitle: 'Грузовая зона · Правый борт',
+          category: 'document',
+          body: [
+            'Тяжёлые дубовые ящики с железными угольниками и сложенная запасная парусина подготовлены к дальнему автономному походу на шесть недель.',
+            'На латунной бирке верхнего контейнера выбита маркировка «MERIDIAN · IV», а под парусиной скрыта опись навигационных реактивов для проявки старых пергаментов.',
+            'Среди таможенных клейм Морвена выделяется одна чужая печать — знак Ордена Последней Карты, чьё присутствие на борту никто из матросов не упоминал.',
+          ],
+          journalEntryId: 'entry_supply_crates',
+        },
+        'parchment'
+      );
+    },
+  });
+
+  // 8. Forecastle Anchor Capstan & Forged Chain
+  interactions.register({
+    id: 'anchor_capstan',
+    label: 'Якорный брашпиль и цепь',
+    actionVerb: 'Проверить якорь',
+    object3D: ship.anchors.anchorCapstan,
+    radius: 2.8,
+    getWorldPosition: (target) => {
+      ship.anchors.anchorCapstan.getWorldPosition(target);
+      target.y += 0.95;
+      return target;
+    },
+    setHighlighted: (active) => ship.setHighlight('anchor_capstan', active),
+    onInteract: () => {
+      ship.triggerCapstanTurn();
+      openInspect(
+        {
+          id: 'anchor_capstan',
+          title: 'Якорный брашпиль «Меридиана»',
+          subtitle: 'Носовая палуба (бак) · Кованая цепь',
+          category: 'navigation',
+          body: [
+            'Дубовый барабан брашпиля со скрипом поддаётся на пол-оборота, проверяя натяжение кованой якорной цепи. Адмиралтейский якорь на правом крамболе надёжно держит «Меридиан» на внешнем рейде.',
+            'Цепь чиста от ила — судно бросило якорь здесь совсем недавно, уже после возвращения из туманного перехода.',
+            'Механизм полностью исправен: когда команда соберётся на борту, поднять якорь и выйти в открытое море можно за считанные минуты.',
+          ],
+          journalEntryId: 'entry_anchor_capstan',
+        },
+        'creak'
       );
     },
   });

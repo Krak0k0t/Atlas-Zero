@@ -35,6 +35,143 @@ export interface HeroTexturePack {
 }
 
 /**
+ * Refines the photogrammetric AvatarHead 1K diffuse texture in-place on an offscreen canvas
+ * so the protagonist reads as a seasoned, wise ~40-year-old master cartographer in his prime:
+ * - shifts youthful ginger hair & beard to rich dark espresso-chestnut,
+ * - adds distinguished silver-grey temple streaks & subtle salt-and-pepper beard weathering,
+ * - deepens and straightens the brow line for composed authority,
+ * - warms the pale youthful complexion into subtle sun-weathered maritime skin.
+ */
+export function createMaturedHeadTexture(sourceTex: THREE.Texture | null): THREE.CanvasTexture | null {
+  if (!sourceTex || !sourceTex.image) return null;
+  const img = sourceTex.image as HTMLImageElement | HTMLCanvasElement | ImageBitmap;
+  const w = (img as HTMLImageElement).naturalWidth || (img as HTMLCanvasElement).width || 1024;
+  const h = (img as HTMLImageElement).naturalHeight || (img as HTMLCanvasElement).height || 1024;
+  if (!w || !h) return null;
+
+  const [canvas, ctx] = makeCanvas(w, h);
+  ctx.drawImage(img as CanvasImageSource, 0, 0, w, h);
+
+  const imgData = ctx.getImageData(0, 0, w, h);
+  const d = imgData.data;
+  const rand = mulberry32(4207);
+
+  for (let y = 0; y < h; y++) {
+    const v = y / h;
+    for (let x = 0; x < w; x++) {
+      const u = x / w;
+      const idx = (y * w + x) * 4;
+      let r = d[idx]!;
+      let g = d[idx + 1]!;
+      let b = d[idx + 2]!;
+
+      const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+
+      // Face oval vs outer scalp/sideburns on AvatarHead UV map
+      const dxFace = (u - 0.5) / 0.23;
+      const dyFace = (v - 0.37) / 0.24;
+      const insideFace = dxFace * dxFace + dyFace * dyFace < 1.0;
+
+      const inBeardZone = u > 0.26 && u < 0.74 && v > 0.43 && v < 0.69;
+      const inLeftBrow = u > 0.35 && u < 0.465 && v > 0.255 && v < 0.315;
+      const inRightBrow = u > 0.535 && u < 0.65 && v > 0.255 && v < 0.315;
+
+      const leftTempleDist = Math.hypot((u - 0.265) / 0.055, (v - 0.34) / 0.095);
+      const rightTempleDist = Math.hypot((u - 0.735) / 0.055, (v - 0.34) / 0.095);
+      const templeSilverMask = Math.max(0, 1 - Math.min(leftTempleDist, rightTempleDist));
+
+      const redness = (r - b) / 255;
+      const isHairColor =
+        (!insideFace && v < 0.64 && lum < 0.66 && redness > 0.08) ||
+        (inBeardZone && lum < 0.63 && redness > 0.13) ||
+        ((inLeftBrow || inRightBrow) && lum < 0.62 && redness > 0.09);
+
+      if (isHairColor) {
+        // Rich dark espresso-chestnut hair & fuller weathered beard
+        const darkFactor = inBeardZone ? 0.68 : 0.58;
+        r = r * darkFactor * 0.88;
+        g = g * darkFactor * 0.92;
+        b = b * darkFactor * 1.08;
+
+        // Distinguished silver-grey temple streaks
+        if (templeSilverMask > 0.05) {
+          const streakNoise = Math.sin(y * 0.45 + x * 0.12) * 0.5 + 0.5;
+          const silverMix = templeSilverMask * (0.26 + 0.36 * streakNoise) * (0.65 + rand() * 0.35);
+          const silverLum = 152 + streakNoise * 34;
+          r = r * (1 - silverMix) + silverLum * silverMix;
+          g = g * (1 - silverMix) + (silverLum + 2) * silverMix;
+          b = b * (1 - silverMix) + (silverLum + 8) * silverMix;
+        }
+
+        // Subtle salt-and-pepper flecks along jaw/chin edges of the beard
+        if (inBeardZone && v > 0.52 && (Math.abs(u - 0.5) > 0.07 || v > 0.59)) {
+          if (rand() < 0.045) {
+            const pepper = 0.38;
+            r = r * (1 - pepper) + 168 * pepper;
+            g = g * (1 - pepper) + 168 * pepper;
+            b = b * (1 - pepper) + 172 * pepper;
+          }
+        }
+      } else {
+        // Sun-weathered warm olive-bronze complexion (removes pale youthful rosy cast)
+        r = r * 0.955;
+        g = g * 0.94;
+        b = b * 0.905;
+      }
+
+      d[idx] = Math.max(0, Math.min(255, Math.round(r)));
+      d[idx + 1] = Math.max(0, Math.min(255, Math.round(g)));
+      d[idx + 2] = Math.max(0, Math.min(255, Math.round(b)));
+    }
+  }
+
+  ctx.putImageData(imgData, 0, 0);
+
+  // Subtle sculpted character depth: faint glabella focus lines, forehead creases & cheekbone definition
+  ctx.save();
+  ctx.strokeStyle = 'rgba(72, 46, 32, 0.14)';
+  ctx.lineWidth = Math.max(1.5, w * 0.002);
+  ctx.beginPath();
+  ctx.moveTo(w * 0.489, h * 0.278);
+  ctx.lineTo(w * 0.487, h * 0.306);
+  ctx.moveTo(w * 0.511, h * 0.278);
+  ctx.lineTo(w * 0.513, h * 0.306);
+  ctx.stroke();
+
+  ctx.strokeStyle = 'rgba(78, 52, 36, 0.09)';
+  ctx.lineWidth = Math.max(1.2, w * 0.0016);
+  for (const fy of [0.205, 0.228]) {
+    ctx.beginPath();
+    ctx.moveTo(w * 0.39, h * fy);
+    ctx.quadraticCurveTo(w * 0.5, h * (fy - 0.005), w * 0.61, h * fy);
+    ctx.stroke();
+  }
+
+  // Subtle weathered cheekbone hollow & jaw definition
+  const leftCheek = ctx.createRadialGradient(w * 0.34, h * 0.42, 4, w * 0.34, h * 0.42, w * 0.065);
+  leftCheek.addColorStop(0, 'rgba(65, 42, 28, 0.11)');
+  leftCheek.addColorStop(1, 'rgba(65, 42, 28, 0)');
+  ctx.fillStyle = leftCheek;
+  ctx.fillRect(w * 0.26, h * 0.34, w * 0.16, h * 0.16);
+
+  const rightCheek = ctx.createRadialGradient(w * 0.66, h * 0.42, 4, w * 0.66, h * 0.42, w * 0.065);
+  rightCheek.addColorStop(0, 'rgba(65, 42, 28, 0.11)');
+  rightCheek.addColorStop(1, 'rgba(65, 42, 28, 0)');
+  ctx.fillStyle = rightCheek;
+  ctx.fillRect(w * 0.58, h * 0.34, w * 0.16, h * 0.16);
+  ctx.restore();
+
+  const outTex = new THREE.CanvasTexture(canvas);
+  outTex.flipY = sourceTex.flipY;
+  outTex.colorSpace = THREE.SRGBColorSpace;
+  outTex.wrapS = sourceTex.wrapS;
+  outTex.wrapT = sourceTex.wrapT;
+  outTex.anisotropy = 8;
+  outTex.needsUpdate = true;
+  return outTex;
+}
+
+/**
  * Generates high-resolution UV-aligned PBR textures for the protagonist:
  * - 1024x1024 human face skin with anatomical 3-zone vascular color (golden forehead,
  *   rosy cheeks/nose/ears, cooler jaw + natural fine stubble), dermal pores, lips,

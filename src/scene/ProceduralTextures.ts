@@ -51,6 +51,9 @@ export interface ProceduralTexturePack {
   sailCloth: MaterialTextureSet;
   ancientStone: MaterialTextureSet;
   cliffRock: MaterialTextureSet;
+  rope: MaterialTextureSet;
+  weatheredIron: MaterialTextureSet;
+  crateWood: MaterialTextureSet;
   brass: THREE.CanvasTexture;
   atlasPage: THREE.CanvasTexture;
   softMist: THREE.CanvasTexture;
@@ -58,11 +61,14 @@ export interface ProceduralTexturePack {
 }
 
 export function buildProceduralTextures(resources: ResourceManager): ProceduralTexturePack {
-  const deckPlanks = createWoodPlankSet(resources, 'deck_planks', 101, '#6f4e32', '#4c321d', 12, 3, 6);
-  const darkOak = createWoodPlankSet(resources, 'dark_oak', 202, '#432d1c', '#291a0f', 8, 2, 2);
+  const deckPlanks = createWoodPlankSet(resources, 'deck_planks', 101, '#6c4d33', '#432b19', 12, 3, 6, true);
+  const darkOak = createWoodPlankSet(resources, 'dark_oak', 202, '#412b1b', '#26170d', 8, 2, 2, false);
   const sailCloth = createSailClothSet(resources);
   const ancientStone = createAncientStoneSet(resources);
   const cliffRock = createCliffRockSet(resources);
+  const rope = createRopeSet(resources);
+  const weatheredIron = createWeatheredIronSet(resources);
+  const crateWood = createCrateWoodSet(resources);
   const brass = createBrassTexture(resources);
   const atlasPage = createAtlasPageTexture(resources);
   const softMist = createRadialCloudTexture(resources, 'soft_mist', 77, 0.72);
@@ -74,6 +80,9 @@ export function buildProceduralTextures(resources: ResourceManager): ProceduralT
     sailCloth,
     ancientStone,
     cliffRock,
+    rope,
+    weatheredIron,
+    crateWood,
     brass,
     atlasPage,
     softMist,
@@ -89,7 +98,8 @@ function createWoodPlankSet(
   darkHex: string,
   plankRows: number,
   repeatX: number,
-  repeatY: number
+  repeatY: number,
+  saltWeathered = false
 ): MaterialTextureSet {
   const size = 512;
   const rand = mulberry32(seed);
@@ -119,7 +129,7 @@ function createWoodPlankSet(
     cCtx.fillStyle = `#${tmpColor.getHexString()}`;
     cCtx.fillRect(x0 + 2, 0, plankW - 4, size);
 
-    // Subtle roughness variance per plank (weathered salt-damp oak)
+    // Subtle roughness variance per plank (weathered salt-damp oak vs dry sun-bleached grain)
     const roughVal = Math.floor(175 + rand() * 55);
     rCtx.fillStyle = `rgb(${roughVal},${roughVal},${roughVal})`;
     rCtx.fillRect(x0 + 2, 0, plankW - 4, size);
@@ -149,6 +159,21 @@ function createWoodPlankSet(
       bCtx.moveTo(gx, 0);
       bCtx.lineTo(gx + (rand() - 0.5) * 3, size);
       bCtx.stroke();
+    }
+
+    // Natural wood knots & dark wear scuffs along selected planks
+    if (rand() > 0.45) {
+      const ky = 40 + rand() * (size - 80);
+      const kx = x0 + plankW * (0.3 + rand() * 0.4);
+      const kr = 3 + rand() * 4;
+      cCtx.fillStyle = 'rgba(26, 15, 8, 0.42)';
+      cCtx.beginPath();
+      cCtx.ellipse(kx, ky, kr * 0.7, kr * 1.9, 0.1, 0, Math.PI * 2);
+      cCtx.fill();
+      bCtx.fillStyle = 'rgba(55, 55, 55, 0.45)';
+      bCtx.beginPath();
+      bCtx.ellipse(kx, ky, kr * 0.7, kr * 1.9, 0.1, 0, Math.PI * 2);
+      bCtx.fill();
     }
 
     // Horizontal plank butt-joints & wooden dowels
@@ -181,6 +206,30 @@ function createWoodPlankSet(
     bCtx.fillRect(x0, 0, 3, size);
     rCtx.fillStyle = '#f0f0f0';
     rCtx.fillRect(x0, 0, 3, size);
+  }
+
+  // Sea-salt stains, damp patches & maritime boot scuff wear (realistic lived-in patina!)
+  if (saltWeathered) {
+    for (let s = 0; s < 22; s++) {
+      const sx = rand() * size;
+      const sy = rand() * size;
+      const sr = 18 + rand() * 52;
+      const damp = rand() > 0.45;
+      const g = cCtx.createRadialGradient(sx, sy, 2, sx, sy, sr);
+      g.addColorStop(0, damp ? 'rgba(22, 16, 11, 0.14)' : 'rgba(218, 206, 186, 0.085)');
+      g.addColorStop(1, 'rgba(0,0,0,0)');
+      cCtx.fillStyle = g;
+      cCtx.fillRect(sx - sr, sy - sr, sr * 2, sr * 2);
+
+      // Damp patches slightly lower roughness for subtle natural deck reflection variation
+      if (damp) {
+        const rg = rCtx.createRadialGradient(sx, sy, 2, sx, sy, sr);
+        rg.addColorStop(0, 'rgba(105, 105, 105, 0.35)');
+        rg.addColorStop(1, 'rgba(105, 105, 105, 0)');
+        rCtx.fillStyle = rg;
+        rCtx.fillRect(sx - sr, sy - sr, sr * 2, sr * 2);
+      }
+    }
   }
 
   const map = resources.registerTexture(`${key}_map`, configureRepeatTexture(cCanvas, repeatX, repeatY, true));
@@ -394,8 +443,176 @@ function createBrassTexture(resources: ResourceManager): THREE.CanvasTexture {
     ctx.lineTo(size, y + (rand() - 0.5) * 6);
     ctx.stroke();
   }
+  // Subtle sea-air patina flecks
+  for (let i = 0; i < 90; i++) {
+    ctx.fillStyle = `rgba(68, 92, 76, ${0.04 + rand() * 0.08})`;
+    ctx.beginPath();
+    ctx.arc(rand() * size, rand() * size, 2 + rand() * 6, 0, Math.PI * 2);
+    ctx.fill();
+  }
 
   return resources.registerTexture('brass_map', configureRepeatTexture(canvas, 1, 1, true));
+}
+
+function createRopeSet(resources: ResourceManager): MaterialTextureSet {
+  const size = 256;
+  const rand = mulberry32(707);
+  const [cCanvas, cCtx] = makeCanvas(size, size);
+  const [bCanvas, bCtx] = makeCanvas(size, size);
+
+  cCtx.fillStyle = '#8d7552';
+  cCtx.fillRect(0, 0, size, size);
+  bCtx.fillStyle = '#787878';
+  bCtx.fillRect(0, 0, size, size);
+
+  // Braided diagonal hemp strands
+  for (let k = -size; k < size * 2; k += 10) {
+    cCtx.strokeStyle = 'rgba(56, 42, 24, 0.55)';
+    cCtx.lineWidth = 3;
+    cCtx.beginPath();
+    cCtx.moveTo(k, 0);
+    cCtx.lineTo(k + size * 0.55, size);
+    cCtx.stroke();
+
+    cCtx.strokeStyle = 'rgba(195, 168, 126, 0.35)';
+    cCtx.lineWidth = 2;
+    cCtx.beginPath();
+    cCtx.moveTo(k + 4, 0);
+    cCtx.lineTo(k + 4 + size * 0.55, size);
+    cCtx.stroke();
+
+    bCtx.strokeStyle = '#2a2a2a';
+    bCtx.lineWidth = 3.5;
+    bCtx.beginPath();
+    bCtx.moveTo(k, 0);
+    bCtx.lineTo(k + size * 0.55, size);
+    bCtx.stroke();
+
+    bCtx.strokeStyle = '#dcdcdc';
+    bCtx.lineWidth = 3;
+    bCtx.beginPath();
+    bCtx.moveTo(k + 5, 0);
+    bCtx.lineTo(k + 5 + size * 0.55, size);
+    bCtx.stroke();
+  }
+
+  for (let i = 0; i < 650; i++) {
+    cCtx.fillStyle = rand() > 0.5 ? 'rgba(220,196,154,0.12)' : 'rgba(38,26,14,0.14)';
+    cCtx.fillRect(rand() * size, rand() * size, 3, 1.5);
+  }
+
+  const map = resources.registerTexture('rope_map', configureRepeatTexture(cCanvas, 2, 6, true));
+  const bumpMap = resources.registerTexture('rope_bump', configureRepeatTexture(bCanvas, 2, 6, false));
+  return { map, bumpMap };
+}
+
+function createWeatheredIronSet(resources: ResourceManager): MaterialTextureSet {
+  const size = 256;
+  const rand = mulberry32(808);
+  const [cCanvas, cCtx] = makeCanvas(size, size);
+  const [bCanvas, bCtx] = makeCanvas(size, size);
+  const [rCanvas, rCtx] = makeCanvas(size, size);
+
+  cCtx.fillStyle = '#2a2e33';
+  cCtx.fillRect(0, 0, size, size);
+  bCtx.fillStyle = '#808080';
+  bCtx.fillRect(0, 0, size, size);
+  rCtx.fillStyle = '#a2a2a2';
+  rCtx.fillRect(0, 0, size, size);
+
+  // Hammered forged steel pits + subtle warm salt-air rust oxidation
+  for (let i = 0; i < 380; i++) {
+    const x = rand() * size;
+    const y = rand() * size;
+    const rad = 2 + rand() * 9;
+    const rusty = rand() > 0.72;
+    cCtx.fillStyle = rusty
+      ? `rgba(104, 58, 32, ${0.12 + rand() * 0.18})`
+      : rand() > 0.5
+      ? 'rgba(72, 78, 84, 0.16)'
+      : 'rgba(18, 20, 24, 0.24)';
+    cCtx.beginPath();
+    cCtx.arc(x, y, rad, 0, Math.PI * 2);
+    cCtx.fill();
+
+    bCtx.fillStyle = rusty ? 'rgba(65,65,65,0.3)' : 'rgba(145,145,145,0.22)';
+    bCtx.beginPath();
+    bCtx.arc(x, y, rad, 0, Math.PI * 2);
+    bCtx.fill();
+
+    if (rusty) {
+      rCtx.fillStyle = 'rgba(225,225,225,0.45)';
+      rCtx.beginPath();
+      rCtx.arc(x, y, rad * 1.1, 0, Math.PI * 2);
+      rCtx.fill();
+    }
+  }
+
+  const map = resources.registerTexture('iron_map', configureRepeatTexture(cCanvas, 2, 2, true));
+  const bumpMap = resources.registerTexture('iron_bump', configureRepeatTexture(bCanvas, 2, 2, false));
+  const roughnessMap = resources.registerTexture('iron_rough', configureRepeatTexture(rCanvas, 2, 2, false));
+  return { map, bumpMap, roughnessMap };
+}
+
+function createCrateWoodSet(resources: ResourceManager): MaterialTextureSet {
+  const size = 256;
+  const rand = mulberry32(909);
+  const [cCanvas, cCtx] = makeCanvas(size, size);
+  const [bCanvas, bCtx] = makeCanvas(size, size);
+
+  cCtx.fillStyle = '#5e4228';
+  cCtx.fillRect(0, 0, size, size);
+  bCtx.fillStyle = '#787878';
+  bCtx.fillRect(0, 0, size, size);
+
+  // Horizontal crate slats
+  for (let row = 0; row < 5; row++) {
+    const y = (row * size) / 5;
+    const shade = 82 + Math.floor((rand() - 0.5) * 18);
+    cCtx.fillStyle = `rgb(${shade + 12}, ${shade - 10}, ${shade - 32})`;
+    cCtx.fillRect(0, y + 2, size, size / 5 - 4);
+    cCtx.fillStyle = '#22150a';
+    cCtx.fillRect(0, y, size, 2.5);
+    bCtx.fillStyle = '#181818';
+    bCtx.fillRect(0, y, size, 3);
+  }
+
+  // Outer wooden frame battens & diagonal brace
+  cCtx.strokeStyle = '#48301b';
+  cCtx.lineWidth = 22;
+  cCtx.strokeRect(11, 11, size - 22, size - 22);
+  cCtx.beginPath();
+  cCtx.moveTo(18, size - 18);
+  cCtx.lineTo(size - 18, 18);
+  cCtx.stroke();
+
+  bCtx.strokeStyle = '#d4d4d4';
+  bCtx.lineWidth = 22;
+  bCtx.strokeRect(11, 11, size - 22, size - 22);
+  bCtx.beginPath();
+  bCtx.moveTo(18, size - 18);
+  bCtx.lineTo(size - 18, 18);
+  bCtx.stroke();
+
+  // Iron corner nails
+  cCtx.fillStyle = '#24262a';
+  for (const nx of [14, size - 14]) {
+    for (const ny of [14, size - 14]) {
+      cCtx.beginPath();
+      cCtx.arc(nx, ny, 4.5, 0, Math.PI * 2);
+      cCtx.fill();
+    }
+  }
+
+  // Subtle faded expedition stencil mark
+  cCtx.fillStyle = 'rgba(28, 22, 16, 0.45)';
+  cCtx.font = 'bold 20px serif';
+  cCtx.textAlign = 'center';
+  cCtx.fillText('MERIDIAN · IV', size * 0.5, size * 0.56);
+
+  const map = resources.registerTexture('crate_map', configureRepeatTexture(cCanvas, 1, 1, true));
+  const bumpMap = resources.registerTexture('crate_bump', configureRepeatTexture(bCanvas, 1, 1, false));
+  return { map, bumpMap };
 }
 
 function createAtlasPageTexture(resources: ResourceManager): THREE.CanvasTexture {

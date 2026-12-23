@@ -23,6 +23,17 @@ export class InteractionSystem {
     return this.activeTarget;
   }
 
+  public getRegisteredIds(): string[] {
+    return this.interactables.map((i) => i.id);
+  }
+
+  public triggerById(id: string): boolean {
+    const found = this.interactables.find((i) => i.id === id);
+    if (!found) return false;
+    found.onInteract();
+    return true;
+  }
+
   public update(playerWorldPos: THREE.Vector3, camera: THREE.Camera): void {
     camera.getWorldDirection(this.tmpCamDir);
 

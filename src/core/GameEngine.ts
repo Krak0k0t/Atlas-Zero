@@ -252,6 +252,8 @@ export class GameEngine {
         localPos: this.character.getLocalPosition().toArray().map((n) => Number(n.toFixed(3))),
       }),
       triggerHeroBlink: () => this.character.model.triggerBlink?.(),
+      getInteractables: () => this.interactions.getRegisteredIds(),
+      triggerInteractable: (id: string) => this.interactions.triggerById(id),
     };
 
     this.ready = true;

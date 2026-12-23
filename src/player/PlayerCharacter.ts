@@ -2,7 +2,11 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import type { ResourceManager } from '../core/ResourceManager';
 import { buildRealisticHumanHero, type HumanRigJoints } from './HeroAnatomyBuilder';
-import { buildHeroTextures, type HeroTexturePack } from './HeroTextures';
+import {
+  buildHeroTextures,
+  createMaturedHeadTexture,
+  type HeroTexturePack,
+} from './HeroTextures';
 
 export type CharacterAnimState = 'idle' | 'walk' | 'run' | 'jump';
 
@@ -33,6 +37,10 @@ export interface HeroAnimationTelemetry {
     rightKneeX: number;
     leftArmX: number;
     rightArmX: number;
+    neckPitchDeg: number;
+    headPitchDeg: number;
+    spine1PitchDeg: number;
+    spine2PitchDeg: number;
     hipsY: number;
   };
 }
@@ -68,6 +76,8 @@ export class GltfHumanHero implements ICharacterModel {
   private readonly morphMeshes: MorphMeshEntry[] = [];
   private readonly headBone: THREE.Object3D | null;
   private readonly neckBone: THREE.Object3D | null;
+  private readonly spine1Bone: THREE.Object3D | null;
+  private readonly spine2Bone: THREE.Object3D | null;
   private readonly trackedBones: {
     hips: THREE.Object3D | null;
     leftUpLeg: THREE.Object3D | null;
@@ -79,6 +89,7 @@ export class GltfHumanHero implements ICharacterModel {
   };
   private readonly faceAnchor: THREE.Object3D;
   private readonly extraTextures: HeroTexturePack;
+  private maturedHeadTex: THREE.CanvasTexture | null = null;
 
   private currentState: CharacterAnimState | null = null;
   private disposed = false;
@@ -102,7 +113,8 @@ export class GltfHumanHero implements ICharacterModel {
 
   private constructor(
     avatarScene: THREE.Group,
-    clips: Partial<Record<CharacterAnimState, THREE.AnimationClip>>
+    clips: Partial<Record<CharacterAnimState, THREE.AnimationClip>>,
+    rpmRefQuats: Map<string, THREE.Quaternion>
   ) {
     this.root = new THREE.Group();
     this.root.name = 'HumanProtagonistRoot';
@@ -114,19 +126,49 @@ export class GltfHumanHero implements ICharacterModel {
     this.innerGroup.add(avatarScene);
     this.root.add(this.innerGroup);
 
-    // Measure loaded rest-pose bounding box to seat feet accurately at Y = 0 and scale to ~1.78m
+    // Measure loaded rest-pose bounding box to seat feet accurately at Y = 0 and scale to ~1.80m
     avatarScene.updateMatrixWorld(true);
     const box = new THREE.Box3().setFromObject(avatarScene);
     const rawHeight = Math.max(0.5, box.max.y - box.min.y);
-    const scale = 1.78 / rawHeight;
+    const scale = 1.80 / rawHeight;
     this.innerGroup.scale.setScalar(scale);
     this.innerGroup.position.y = -box.min.y * scale;
 
-    // Enhance realistic PBR shading on eyes, skin, lashes, and restyle clothing into maritime fantasy attire
+    // Capture exact AvatarSDK upright rest-pose quaternions BEFORE AnimationMixer overrides them!
+    // ReadyPlayerMe mocap clips carry a +25 deg forward Neck bind offset & +18 deg Spine slouch
+    // that causes a hunched-neck goofball posture if applied raw; delta-retargeting fixes it completely.
+    const upperBodyBones = [
+      'Spine',
+      'Spine1',
+      'Spine2',
+      'Neck',
+      'Head',
+      'LeftShoulder',
+      'RightShoulder',
+    ];
+    const avatarRestQuats = new Map<string, THREE.Quaternion>();
+    for (const bName of upperBodyBones) {
+      const node = avatarScene.getObjectByName(bName);
+      if (node) {
+        const q = node.quaternion.clone();
+        // Level the rest Head & Spine2 into proud, open-chested noble stature
+        if (bName === 'Head') {
+          q.setFromEuler(new THREE.Euler(THREE.MathUtils.degToRad(-2.5), 0, 0, 'YXZ'));
+        } else if (bName === 'Neck') {
+          q.setFromEuler(new THREE.Euler(THREE.MathUtils.degToRad(-1.5), 0, 0, 'YXZ'));
+        } else if (bName === 'Spine2') {
+          q.setFromEuler(new THREE.Euler(THREE.MathUtils.degToRad(-2.5), 0, 0, 'YXZ'));
+        }
+        avatarRestQuats.set(bName, q);
+      }
+    }
+
+    // Enhance realistic PBR shading on eyes, skin, lashes, mature hair/beard, and maritime frock attire
     const headBone = avatarScene.getObjectByName('Head') ?? null;
     const neckBone = avatarScene.getObjectByName('Neck') ?? null;
     const hipsNode = avatarScene.getObjectByName('Hips');
-    const spine2Node = avatarScene.getObjectByName('Spine2');
+    const spine1Node = avatarScene.getObjectByName('Spine1') ?? null;
+    const spine2Node = avatarScene.getObjectByName('Spine2') ?? null;
     const hipsRestY = hipsNode ? hipsNode.position.y : 0.9336;
     const hipsRestZ = hipsNode ? hipsNode.position.z : 0;
 
@@ -157,37 +199,49 @@ export class GltfHumanHero implements ICharacterModel {
               mat.dispose();
               if (Array.isArray(obj.material)) obj.material[mi] = cornea;
               else obj.material = cornea;
-            } else if (meshName.includes('head') || meshName.includes('body')) {
-              // Calibrate warm sunlit skin albedo so highlights never blow out under direct noon/dusk sun
-              mat.color.set('#d5bcab');
-              mat.roughness = 0.66;
+            } else if (meshName.includes('head')) {
+              // Mature the photogrammetric 1K head map: dark espresso hair/beard, silver temples, weathered skin
+              const matured = createMaturedHeadTexture(mat.map);
+              if (matured) {
+                mat.map?.dispose();
+                mat.map = matured;
+                this.maturedHeadTex = matured;
+              }
+              mat.color.set('#d6beac');
+              mat.roughness = 0.68;
               mat.metalness = 0.0;
-              mat.envMapIntensity = 0.44;
+              mat.envMapIntensity = 0.4;
+              mat.needsUpdate = true;
+            } else if (meshName.includes('body')) {
+              mat.color.set('#ceb39f');
+              mat.roughness = 0.68;
+              mat.metalness = 0.0;
+              mat.envMapIntensity = 0.4;
             } else if (meshName.includes('eyelash')) {
               mat.depthWrite = false;
               mat.alphaTest = 0.08;
             } else if (meshName.includes('outfit_top')) {
-              // Replace modern logo shirt with rich woven maritime navy wool melton while keeping GLB cloth normal folds
+              // Rich dark maritime officer's navy wool melton coat torso preserving real GLB cloth folds
               mat.map?.dispose();
               mat.map = this.extraTextures.coatMap;
-              mat.color.set('#a8c2dc');
-              mat.roughness = 0.84;
-              mat.metalness = 0.03;
-              mat.envMapIntensity = 0.62;
+              mat.color.set('#849cb8');
+              mat.roughness = 0.86;
+              mat.metalness = 0.04;
+              mat.envMapIntensity = 0.52;
               mat.needsUpdate = true;
             } else if (meshName.includes('outfit_bottom')) {
-              // Deep weathered slate-brown expedition trousers preserving real cloth folds
-              mat.color.set('#6e6357');
+              // Dark weathered charcoal-slate expedition breeches preserving real cloth folds
+              mat.color.set('#585148');
               mat.roughness = 0.88;
               mat.metalness = 0.02;
-              mat.envMapIntensity = 0.5;
+              mat.envMapIntensity = 0.46;
               mat.needsUpdate = true;
             } else if (meshName.includes('outfit_shoes')) {
               // Dark weathered saddle-leather seafarer boots
               mat.map?.dispose();
               mat.map = this.extraTextures.leatherMap;
-              mat.color.set('#a87a58');
-              mat.roughness = 0.58;
+              mat.color.set('#8e6446');
+              mat.roughness = 0.6;
               mat.metalness = 0.06;
               mat.needsUpdate = true;
             }
@@ -204,49 +258,89 @@ export class GltfHumanHero implements ICharacterModel {
       }
     });
 
-    // Attach subtle maritime adventurer accessories directly to skeleton bones so they move naturally with mocap!
+    // Build tailored seasoned maritime scholar-expedition outerwear mounted to skeleton bones:
+    // high structured wool collar, linen cravat (covers bare V-neck), leather shoulder mantle, baldric & belt
+    const coatWoolMat = new THREE.MeshStandardMaterial({
+      map: this.extraTextures.coatMap,
+      bumpMap: this.extraTextures.coatBump,
+      bumpScale: 0.008,
+      color: '#6b829d',
+      roughness: 0.86,
+      metalness: 0.04,
+    });
+    const cravatLinenMat = new THREE.MeshStandardMaterial({
+      color: '#d4c8b2',
+      roughness: 0.88,
+      metalness: 0.0,
+    });
     const leatherAccessoryMat = new THREE.MeshStandardMaterial({
       map: this.extraTextures.leatherMap,
       bumpMap: this.extraTextures.leatherBump,
-      bumpScale: 0.005,
-      color: '#5a3b24',
-      roughness: 0.6,
+      bumpScale: 0.006,
+      color: '#4a2f1d',
+      roughness: 0.64,
       metalness: 0.08,
     });
     const brassAccessoryMat = new THREE.MeshStandardMaterial({
-      color: '#d8b468',
-      roughness: 0.28,
-      metalness: 0.88,
+      color: '#cfa95c',
+      roughness: 0.3,
+      metalness: 0.86,
     });
 
     if (hipsNode) {
-      // Fitted weathered leather expedition belt & antique brass buckle moving with Hips bone
+      // Fitted weathered leather expedition belt, antique brass buckle & hip cartographer's pouch
       const beltGroup = new THREE.Group();
       beltGroup.position.set(0, 0.035, 0.008);
-      const beltBand = new THREE.Mesh(new THREE.CylinderGeometry(0.165, 0.168, 0.052, 20), leatherAccessoryMat);
-      beltBand.scale.set(1.12, 1, 0.78);
+      const beltBand = new THREE.Mesh(new THREE.CylinderGeometry(0.166, 0.17, 0.056, 22), leatherAccessoryMat);
+      beltBand.scale.set(1.13, 1, 0.79);
       beltBand.castShadow = true;
-      const buckle = new THREE.Mesh(new THREE.BoxGeometry(0.058, 0.058, 0.018), brassAccessoryMat);
-      buckle.position.set(0, 0, 0.132);
-      const pouch = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.125, 0.115), leatherAccessoryMat);
-      pouch.position.set(-0.185, -0.04, 0.01);
+      const buckle = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.062, 0.018), brassAccessoryMat);
+      buckle.position.set(0, 0, 0.136);
+      const pouch = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.135, 0.12), leatherAccessoryMat);
+      pouch.position.set(-0.188, -0.045, 0.01);
       pouch.rotation.z = 0.12;
       pouch.castShadow = true;
-      beltGroup.add(beltBand, buckle, pouch);
+      const pouchClasp = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.026, 0.02), brassAccessoryMat);
+      pouchClasp.position.set(-0.228, -0.03, 0.01);
+      beltGroup.add(beltBand, buckle, pouch, pouchClasp);
       hipsNode.add(beltGroup);
     }
 
     if (spine2Node) {
-      // Brass map scroll case slung across the back (clean natural collar preserved on GLB mesh)
-      const scrollCase = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.028, 0.34, 10), brassAccessoryMat);
-      scrollCase.position.set(0.04, 0.04, -0.145);
-      scrollCase.rotation.z = -0.68;
+      // 1. Sleek cream-linen undershirt & expedition neckcloth tucked flush inside the V-neck opening
+      const cravatGroup = new THREE.Group();
+      cravatGroup.position.set(0, 0.132, 0.015);
+      const chestShirt = new THREE.Mesh(new THREE.CylinderGeometry(0.072, 0.095, 0.115, 18), cravatLinenMat);
+      chestShirt.scale.set(1.06, 1, 0.72);
+      const brassPin = new THREE.Mesh(new THREE.SphereGeometry(0.009, 10, 8), brassAccessoryMat);
+      brassPin.position.set(0, 0.025, 0.068);
+      cravatGroup.add(chestShirt, brassPin);
+      spine2Node.add(cravatGroup);
+
+      // 2. Fitted low maritime navigator's stand-up wool collar hugging the base of the neck cleanly
+      const collarMat = coatWoolMat.clone();
+      collarMat.side = THREE.DoubleSide;
+      const collar = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.08, 0.098, 0.068, 24, 1, true, Math.PI * 0.18, Math.PI * 1.64),
+        collarMat
+      );
+      collar.position.set(0, 0.175, -0.008);
+      collar.scale.set(1.06, 1, 0.92);
+      collar.castShadow = true;
+      spine2Node.add(collar);
+
+      // 3. Brass map scroll case slung neatly across the back (sits cleanly flush against the coat back)
+      const scrollCase = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.028, 0.36, 10), brassAccessoryMat);
+      scrollCase.position.set(0.03, 0.02, -0.15);
+      scrollCase.rotation.z = -0.64;
       scrollCase.castShadow = true;
       spine2Node.add(scrollCase);
     }
 
     this.headBone = headBone;
     this.neckBone = neckBone;
+    this.spine1Bone = spine1Node;
+    this.spine2Bone = spine2Node;
     this.trackedBones = {
       hips: hipsNode ?? null,
       leftUpLeg: avatarScene.getObjectByName('LeftUpLeg') ?? null,
@@ -260,20 +354,27 @@ export class GltfHumanHero implements ICharacterModel {
     // Attach accurate face anchor directly to the Head bone so portrait camera tracks living head motion!
     this.faceAnchor = new THREE.Object3D();
     if (this.headBone) {
-      this.faceAnchor.position.set(0, 0.075, 0.065); // slightly forward of Head bone center (bridge of nose/eyes)
+      this.faceAnchor.position.set(0, 0.078, 0.065);
       this.headBone.add(this.faceAnchor);
     } else {
-      this.faceAnchor.position.set(0, 1.62, -0.05);
+      this.faceAnchor.position.set(0, 1.64, -0.05);
       this.root.add(this.faceAnchor);
     }
 
-    // Bind sanitized in-place motion-captured animations to the 68-bone skeleton
+    // Bind retargeted, sanitized in-place motion-captured animations to the 68-bone skeleton
     this.mixer = new THREE.AnimationMixer(avatarScene);
     const states: CharacterAnimState[] = ['idle', 'walk', 'run', 'jump'];
     for (const st of states) {
       const clip = clips[st];
       if (!clip) continue;
-      const sanitized = GltfHumanHero.sanitizeInPlaceClip(clip, hipsRestY, hipsRestZ);
+      const sanitized = GltfHumanHero.sanitizeInPlaceClip(
+        clip,
+        st,
+        hipsRestY,
+        hipsRestZ,
+        avatarRestQuats,
+        rpmRefQuats
+      );
       const action = this.mixer.clipAction(sanitized);
       if (st === 'jump') {
         action.setLoop(THREE.LoopOnce, 1);
@@ -284,7 +385,7 @@ export class GltfHumanHero implements ICharacterModel {
       this.actions.set(st, action);
     }
 
-    // Start immediately in living mocap standing idle
+    // Start immediately in living mocap standing idle with upright noble posture
     const idle = this.actions.get('idle');
     if (idle) {
       idle.play();
@@ -294,24 +395,53 @@ export class GltfHumanHero implements ICharacterModel {
   }
 
   /**
-   * Strips XZ horizontal root-motion travel from mocap clips while preserving authentic
-   * vertical hip vault/bob calibrated to this avatar's exact leg length (zero floating/sinking).
+   * Strips XZ horizontal root-motion travel AND performs exact bind-pose delta retargeting on
+   * Spine / Spine1 / Spine2 / Neck / Head / Shoulders so ReadyPlayerMe's +25° forward neck bind
+   * offset and asymmetric slouched shoulders never transfer onto AvatarSDK's upright skeleton.
    */
   private static sanitizeInPlaceClip(
     clip: THREE.AnimationClip,
+    state: CharacterAnimState,
     avatarHipsY: number,
-    avatarHipsZ: number
+    avatarHipsZ: number,
+    avatarRestQuats: Map<string, THREE.Quaternion>,
+    rpmRefQuats: Map<string, THREE.Quaternion>
   ): THREE.AnimationClip {
     const cloned = clip.clone();
     const filteredTracks: THREE.KeyframeTrack[] = [];
 
+    const qIdentity = new THREE.Quaternion();
+    const qKeyframe = new THREE.Quaternion();
+    const qRefInv = new THREE.Quaternion();
+    const qDelta = new THREE.Quaternion();
+    const qDamped = new THREE.Quaternion();
+    const qResult = new THREE.Quaternion();
+    const qPitchFix = new THREE.Quaternion();
+
+    // Per-bone motion damping so subtle human breathing & stride sway stay natural without neck bobbing
+    const upperDamping: Record<string, number> = {
+      Spine: 0.72,
+      Spine1: 0.65,
+      Spine2: 0.62,
+      Neck: 0.28,
+      Head: 0.25,
+      LeftShoulder: 0.45,
+      RightShoulder: 0.45,
+    };
+
+    // During sprint (M_Run_001), Hips leans forward ~20°, so gently counter-level upper spine & head
+    const statePitchBiasDeg: Partial<Record<string, number>> =
+      state === 'run'
+        ? { Spine1: -6, Spine2: -6, Neck: -4, Head: -5 }
+        : state === 'walk'
+        ? { Spine1: -2, Spine2: -2, Neck: -1, Head: -1 }
+        : {};
+
     for (const track of cloned.tracks) {
-      // Remove any scale tracks that could distort head/body proportions
       if (track.name.endsWith('.scale')) continue;
 
       if (track.name === 'Hips.position' || track.name.endsWith('.Hips.position')) {
         const vals = track.values;
-        // Compute mean Y of mocap clip so vertical gait bounce centers cleanly around avatarHipsY
         let sumY = 0;
         const count = Math.floor(vals.length / 3);
         for (let i = 0; i < count; i++) {
@@ -321,11 +451,45 @@ export class GltfHumanHero implements ICharacterModel {
         const scaleRatio = meanY > 0.2 ? avatarHipsY / meanY : 1.0;
 
         for (let i = 0; i < count; i++) {
-          vals[i * 3] = 0; // Remove lateral walk drift
+          vals[i * 3] = 0;
           vals[i * 3 + 1] = avatarHipsY + (vals[i * 3 + 1]! - meanY) * scaleRatio;
-          vals[i * 3 + 2] = avatarHipsZ; // Remove forward root-motion travel
+          vals[i * 3 + 2] = avatarHipsZ;
+        }
+        filteredTracks.push(track);
+        continue;
+      }
+
+      if (track.name.endsWith('.quaternion')) {
+        const boneName = track.name.replace(/\.quaternion$/, '').split('.').pop() ?? '';
+        const avatarRest = avatarRestQuats.get(boneName);
+        const rpmRef = rpmRefQuats.get(boneName);
+        const damp = upperDamping[boneName];
+
+        if (avatarRest && rpmRef && damp !== undefined) {
+          qRefInv.copy(rpmRef).invert();
+          const biasDeg = statePitchBiasDeg[boneName] ?? 0;
+          qPitchFix.setFromEuler(new THREE.Euler(THREE.MathUtils.degToRad(biasDeg), 0, 0, 'YXZ'));
+
+          const vals = track.values;
+          const count = Math.floor(vals.length / 4);
+          for (let i = 0; i < count; i++) {
+            const o = i * 4;
+            qKeyframe.set(vals[o]!, vals[o + 1]!, vals[o + 2]!, vals[o + 3]!).normalize();
+            // Isolate dynamic motion delta relative to RPM neutral pose
+            qDelta.copy(qRefInv).multiply(qKeyframe);
+            if (qDelta.w < 0) qDelta.set(-qDelta.x, -qDelta.y, -qDelta.z, -qDelta.w);
+            // Dampen upper-body motion cleanly onto AvatarSDK's proud upright rest pose
+            qDamped.copy(qIdentity).slerp(qDelta, damp);
+            qResult.copy(avatarRest).multiply(qPitchFix).multiply(qDamped).normalize();
+
+            vals[o] = qResult.x;
+            vals[o + 1] = qResult.y;
+            vals[o + 2] = qResult.z;
+            vals[o + 3] = qResult.w;
+          }
         }
       }
+
       filteredTracks.push(track);
     }
 
@@ -342,6 +506,9 @@ export class GltfHumanHero implements ICharacterModel {
     const avatarGltf = await loader.loadAsync(baseModelUrl);
 
     const clips: Partial<Record<CharacterAnimState, THREE.AnimationClip>> = {};
+    const rpmRefQuats = new Map<string, THREE.Quaternion>();
+    const refBoneNames = ['Spine', 'Spine1', 'Spine2', 'Neck', 'Head', 'LeftShoulder', 'RightShoulder'];
+
     const entries = Object.entries(animationUrls) as Array<[CharacterAnimState, string]>;
     await Promise.all(
       entries.map(async ([state, url]) => {
@@ -349,6 +516,26 @@ export class GltfHumanHero implements ICharacterModel {
           const animGltf = await loader.loadAsync(url);
           const first = animGltf.animations[0];
           if (first) clips[state] = first;
+          // Capture RPM neutral reference pose from the standing idle skeleton (exact bind offset source)
+          if (state === 'idle') {
+            for (const bName of refBoneNames) {
+              const bNode = animGltf.scene.getObjectByName(bName);
+              if (bNode) rpmRefQuats.set(bName, bNode.quaternion.clone());
+            }
+            // Fallback to frame 0 of idle clip if scene nodes are identity
+            if (first) {
+              for (const tr of first.tracks) {
+                if (!tr.name.endsWith('.quaternion')) continue;
+                const bName = tr.name.replace(/\.quaternion$/, '').split('.').pop() ?? '';
+                if (refBoneNames.includes(bName) && tr.values.length >= 4) {
+                  rpmRefQuats.set(
+                    bName,
+                    new THREE.Quaternion(tr.values[0]!, tr.values[1]!, tr.values[2]!, tr.values[3]!).normalize()
+                  );
+                }
+              }
+            }
+          }
         } catch (err) {
           resources?.recordError(
             `hero_anim_${state}`,
@@ -358,7 +545,7 @@ export class GltfHumanHero implements ICharacterModel {
       })
     );
 
-    return new GltfHumanHero(avatarGltf.scene, clips);
+    return new GltfHumanHero(avatarGltf.scene, clips, rpmRefQuats);
   }
 
   public setVisible(visible: boolean): void {
@@ -445,6 +632,10 @@ export class GltfHumanHero implements ICharacterModel {
         rightKneeX: rotX(this.trackedBones.rightLeg),
         leftArmX: rotX(this.trackedBones.leftArm),
         rightArmX: rotX(this.trackedBones.rightArm),
+        neckPitchDeg: Number(THREE.MathUtils.radToDeg(this.neckBone?.rotation.x ?? 0).toFixed(1)),
+        headPitchDeg: Number(THREE.MathUtils.radToDeg(this.headBone?.rotation.x ?? 0).toFixed(1)),
+        spine1PitchDeg: Number(THREE.MathUtils.radToDeg(this.spine1Bone?.rotation.x ?? 0).toFixed(1)),
+        spine2PitchDeg: Number(THREE.MathUtils.radToDeg(this.spine2Bone?.rotation.x ?? 0).toFixed(1)),
         hipsY: Number((this.trackedBones.hips?.position.y ?? 0).toFixed(3)),
       },
     };
@@ -519,21 +710,26 @@ export class GltfHumanHero implements ICharacterModel {
     this.setMorph('eyeLookDownLeft', lookDown);
     this.setMorph('eyeLookDownRight', lookDown);
 
-    // --- C. Subtle living facial micro-expressions (calm composure, sea wind squint, breath) ---
-    const breathWave = Math.sin(elapsed * 1.45) * 0.5 + 0.5;
-    const focusSquint = ctx.state === 'run' ? 0.2 : 0.08 + Math.sin(elapsed * 0.55) * 0.04;
+    // --- C. Seasoned, composed ~40yo scholar-captain facial expression (zero goofy smile or meek brows) ---
+    const breathWave = Math.sin(elapsed * 1.35) * 0.5 + 0.5;
+    const focusSquint = ctx.state === 'run' ? 0.28 : 0.16 + Math.sin(elapsed * 0.45) * 0.03;
+    const resoluteBrow = ctx.state === 'run' ? 0.34 : 0.23 + Math.sin(elapsed * 0.38) * 0.03;
     this.setMorph('eyeSquintLeft', focusSquint);
     this.setMorph('eyeSquintRight', focusSquint);
-    this.setMorph('browInnerUp', 0.05 + Math.sin(elapsed * 0.42) * 0.04);
-    this.setMorph('browDownLeft', ctx.state === 'run' ? 0.16 : 0.04);
-    this.setMorph('browDownRight', ctx.state === 'run' ? 0.16 : 0.04);
-    this.setMorph('mouthSmileLeft', 0.06 + Math.sin(elapsed * 0.31) * 0.03);
-    this.setMorph('mouthSmileRight', 0.06 + Math.sin(elapsed * 0.31) * 0.03);
-    this.setMorph('jawOpen', ctx.state === 'run' ? 0.06 + breathWave * 0.05 : breathWave * 0.015);
+    this.setMorph('browInnerUp', 0.0);
+    this.setMorph('browDownLeft', resoluteBrow);
+    this.setMorph('browDownRight', resoluteBrow);
+    this.setMorph('mouthSmileLeft', 0.0);
+    this.setMorph('mouthSmileRight', 0.0);
+    this.setMorph('mouthPressLeft', 0.08);
+    this.setMorph('mouthPressRight', 0.08);
+    this.setMorph('mouthFrownLeft', 0.03);
+    this.setMorph('mouthFrownRight', 0.03);
+    this.setMorph('jawOpen', ctx.state === 'run' ? 0.045 + breathWave * 0.035 : breathWave * 0.008);
 
-    // --- D. Subtle additive head/neck turn toward target (lifts natural resting gaze slightly toward eye level) ---
+    // --- D. Dignified, level-chin head & eye tracking (strictly upright neck, zero downward slump) ---
     let desiredYaw = 0;
-    let desiredPitch = -0.09; // Natural alert upright eye-level gaze countering mocap downward chin tilt
+    let desiredPitch = 0;
     if (ctx.gazeTargetWorld && this.headBone) {
       this.root.worldToLocal(this.tmpLocalTarget.copy(ctx.gazeTargetWorld));
       this.faceAnchor.getWorldPosition(this.tmpFaceLocal);
@@ -545,22 +741,23 @@ export class GltfHumanHero implements ICharacterModel {
       const rawYaw = Math.atan2(-dx, -dz);
       const rawPitch = Math.atan2(dy, horiz);
       if (Math.abs(rawYaw) < 1.35) {
-        desiredYaw = THREE.MathUtils.clamp(rawYaw * 0.58, -0.45, 0.45);
-        desiredPitch = THREE.MathUtils.clamp(-0.09 - rawPitch * 0.45, -0.32, 0.16);
+        desiredYaw = THREE.MathUtils.clamp(rawYaw * 0.48, -0.38, 0.38);
+        // Clamp pitch strictly so chin stays proud & level (never dips into a slumped downward stare)
+        desiredPitch = THREE.MathUtils.clamp(-rawPitch * 0.35, -0.14, 0.08);
       }
     }
 
-    const headLerp = 1 - Math.exp(-5.5 * dt);
+    const headLerp = 1 - Math.exp(-5.0 * dt);
     this.currentHeadYaw = THREE.MathUtils.lerp(this.currentHeadYaw, desiredYaw, headLerp);
     this.currentHeadPitch = THREE.MathUtils.lerp(this.currentHeadPitch, desiredPitch, headLerp);
 
     if (this.neckBone && (Math.abs(this.currentHeadYaw) > 0.002 || Math.abs(this.currentHeadPitch) > 0.002)) {
-      this.tmpEuler.set(this.currentHeadPitch * 0.4, this.currentHeadYaw * 0.4, 0, 'YXZ');
+      this.tmpEuler.set(this.currentHeadPitch * 0.35, this.currentHeadYaw * 0.35, 0, 'YXZ');
       this.tmpAdditiveQuat.setFromEuler(this.tmpEuler);
       this.neckBone.quaternion.multiply(this.tmpAdditiveQuat);
     }
     if (this.headBone && (Math.abs(this.currentHeadYaw) > 0.002 || Math.abs(this.currentHeadPitch) > 0.002)) {
-      this.tmpEuler.set(this.currentHeadPitch * 0.6, this.currentHeadYaw * 0.6, 0, 'YXZ');
+      this.tmpEuler.set(this.currentHeadPitch * 0.65, this.currentHeadYaw * 0.65, 0, 'YXZ');
       this.tmpAdditiveQuat.setFromEuler(this.tmpEuler);
       this.headBone.quaternion.multiply(this.tmpAdditiveQuat);
     }
@@ -572,6 +769,8 @@ export class GltfHumanHero implements ICharacterModel {
     this.mixer.stopAllAction();
     this.morphMeshes.length = 0;
     this.extraTextures.dispose();
+    this.maturedHeadTex?.dispose();
+    this.maturedHeadTex = null;
 
     const geos = new Set<THREE.BufferGeometry>();
     const mats = new Set<THREE.Material>();
