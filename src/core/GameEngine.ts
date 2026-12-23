@@ -14,6 +14,7 @@ import { WorldScene } from '../scene/WorldScene';
 import { QUALITY_PROFILES, SettingsManager } from '../settings/SettingsManager';
 import { EngineExtensionRegistry } from '../systems/EngineExtensionRegistry';
 import { JournalSystem } from '../systems/JournalSystem';
+import { StorySequenceSystem } from '../systems/StorySequenceSystem';
 import { UIManager } from '../ui/UIManager';
 import { AudioManager } from './AudioManager';
 import { EventBus } from './EventBus';
@@ -37,6 +38,7 @@ export class GameEngine {
   private readonly extensions: EngineExtensionRegistry;
   private readonly input: InputManager;
   private character!: CharacterController;
+  private story!: StorySequenceSystem;
   private cameraController!: CameraController;
   private graphics!: GraphicsPipeline;
   private interactions!: InteractionSystem;
@@ -154,6 +156,17 @@ export class GameEngine {
 
     this.character = new CharacterController(heroModel, this.world.ship, this.bus);
 
+    this.story = new StorySequenceSystem(
+      this.bus,
+      this.journal,
+      this.extensions,
+      () => {
+        const p = this.character.getLocalPosition();
+        return [Number(p.x.toFixed(3)), Number(p.y.toFixed(3)), Number(p.z.toFixed(3))];
+      },
+      ([x, y, z]) => this.character.setLocalPosition(x, y, z)
+    );
+
     const aspect = Math.max(0.1, window.innerWidth / Math.max(1, window.innerHeight));
     this.cameraController = new CameraController(
       aspect,
@@ -175,17 +188,23 @@ export class GameEngine {
       this.interactions,
       this.world.ship,
       this.journal,
+      this.story,
       this.cameraController,
       this.bus
     );
 
     this.onProgress?.({ percent: 90, label: 'Загрузка интерфейса экспедиции…' });
-    this.ui = new UIManager(this.uiRoot, this.bus, this.journal, this.settings, {
+    this.ui = new UIManager(this.uiRoot, this.bus, this.journal, this.story, this.settings, {
       onOverlayStateChanged: (anyModalOpen) => {
         this.setPaused(anyModalOpen);
       },
       onToggleCameraMode: () => this.toggleCameraMode(),
       onResetPlayer: () => this.resetPlayerAndView(),
+      onResetProgress: () => {
+        this.character.resetPosition();
+        this.cameraController.resetView();
+        this.story.resetProgress();
+      },
       onExitSpyglass: () => this.cameraController.setSpyglassActive(false),
     });
 
@@ -254,6 +273,13 @@ export class GameEngine {
       triggerHeroBlink: () => this.character.model.triggerBlink?.(),
       getInteractables: () => this.interactions.getRegisteredIds(),
       triggerInteractable: (id: string) => this.interactions.triggerById(id),
+      getStoryState: () => this.story.getSnapshot(),
+      resetStory: () => {
+        this.character.resetPosition();
+        this.cameraController.resetView();
+        this.story.resetProgress();
+      },
+      triggerAtlasReveal: () => this.ui.triggerAtlasRevealForTest(),
     };
 
     this.ready = true;
@@ -263,6 +289,7 @@ export class GameEngine {
   public start(): void {
     if (!this.ready || this.rafId !== null || this.disposed) return;
     this.step(0.016);
+    this.story.startOrResume();
     this.lastTimestamp = performance.now();
     this.rafId = requestAnimationFrame(this.loop);
   }

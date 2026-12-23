@@ -151,6 +151,14 @@ export class EngineExtensionRegistry {
     }
   }
 
+  public clearSlot(slotId: string): void {
+    try {
+      window.localStorage.removeItem(`${SAVE_STORAGE_PREFIX}${slotId}`);
+    } catch {
+      // ignore storage errors
+    }
+  }
+
   public dispose(): void {
     for (const id of [...this.npcs.keys()]) {
       this.removeNpc(id);

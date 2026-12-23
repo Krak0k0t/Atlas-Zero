@@ -1,4 +1,5 @@
 import type { JournalSystem } from '../systems/JournalSystem';
+import type { StorySequenceSystem } from '../systems/StorySequenceSystem';
 
 type JournalTab = 'objectives' | 'entries' | 'codex';
 
@@ -7,13 +8,20 @@ export class JournalModal {
   private readonly bodyEl: HTMLDivElement;
   private readonly tabButtons = new Map<JournalTab, HTMLButtonElement>();
   private readonly journal: JournalSystem;
+  private readonly story: StorySequenceSystem;
   private readonly onClose: () => void;
 
   private activeTab: JournalTab = 'objectives';
   private openState = false;
 
-  constructor(container: HTMLElement, journal: JournalSystem, onClose: () => void) {
+  constructor(
+    container: HTMLElement,
+    journal: JournalSystem,
+    story: StorySequenceSystem,
+    onClose: () => void
+  ) {
     this.journal = journal;
+    this.story = story;
     this.onClose = onClose;
 
     this.backdrop = document.createElement('div');
@@ -120,28 +128,41 @@ export class JournalModal {
   }
 
   private renderObjectives(): void {
-    const stats = this.journal.getProgressStats();
+    const quests = this.story.getAllQuests().filter((q) => q.status !== 'locked');
+    const completedQuests = quests.filter((q) => q.status === 'completed').length;
     const progress = document.createElement('div');
     progress.className = 'journal-progress';
     progress.innerHTML = `
-      <span>Осмотр судна «Меридиан» перед высадкой в Кальдеру</span>
-      <strong>Выполнено основных задач: ${stats.completed} / ${stats.total}</strong>
+      <span>Сюжетная последовательность · Акт I «Меридиан»</span>
+      <strong>Выполнено заданий: ${completedQuests} / ${quests.length}</strong>
     `;
     this.bodyEl.appendChild(progress);
 
     const list = document.createElement('div');
     list.className = 'objective-list';
 
-    for (const obj of this.journal.getObjectives()) {
+    for (const q of quests) {
+      const done = q.status === 'completed';
       const card = document.createElement('div');
-      card.className = `objective-card${obj.completed ? ' completed' : ''}`;
+      card.className = `objective-card${done ? ' completed' : ''}`;
+      const badge =
+        q.definition.category === 'mystery'
+          ? ' <span class="quest-tag quest-tag-mystery">Тайна Атласа</span>'
+          : q.definition.category === 'expedition'
+          ? ' <span class="quest-tag">Экспедиция</span>'
+          : '';
+      const stepsHtml = q.definition.steps
+        .map((st) => {
+          const stepDone = done || q.completedStepIds.includes(st.id);
+          return `<div class="quest-step-row${stepDone ? ' done' : ''}"><span>${stepDone ? '✓' : '○'}</span><span>${st.label}</span></div>`;
+        })
+        .join('');
       card.innerHTML = `
-        <span class="objective-check">${obj.completed ? '✓' : ''}</span>
-        <div>
-          <div class="objective-card-title">
-            ${obj.title}${obj.optional ? ' <span style="color: var(--text-muted); font-size: 0.78rem;">(доп.)</span>' : ''}
-          </div>
-          <div class="objective-card-desc">${obj.description}</div>
+        <span class="objective-check">${done ? '✓' : '◆'}</span>
+        <div class="quest-card-body">
+          <div class="objective-card-title">${q.definition.title}${badge}</div>
+          <div class="objective-card-desc">${q.definition.summary}</div>
+          <div class="quest-step-list">${stepsHtml}</div>
         </div>
       `;
       list.appendChild(card);

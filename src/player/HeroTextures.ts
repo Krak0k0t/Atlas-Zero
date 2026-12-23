@@ -54,8 +54,49 @@ export function createMaturedHeadTexture(sourceTex: THREE.Texture | null): THREE
 
   const imgData = ctx.getImageData(0, 0, w, h);
   const d = imgData.data;
+  const orig = new Uint8ClampedArray(d);
   const rand = mulberry32(4207);
 
+  const smoothstep = (e0: number, e1: number, x: number): number => {
+    const t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0)));
+    return t * t * (3 - 2 * t);
+  };
+
+  // Pass 1: Gently symmetrize & even out the mustache and jaw beard zones (eliminates left/right scan patchiness!)
+  for (let y = 0; y < h; y++) {
+    const v = y / h;
+    if (v < 0.41 || v > 0.70) continue;
+    for (let x = 0; x < w; x++) {
+      const u = x / w;
+      if (u < 0.25 || u > 0.75) continue;
+
+      // Clean feathered lip exclusion mask so natural lips stay untouched
+      const lipDist = Math.hypot((u - 0.5) / 0.068, (v - 0.52) / 0.028);
+      const lipMask = 1 - smoothstep(0.75, 1.25, lipDist);
+
+      // Soft U-shaped beard + mustache symmetry envelope
+      const beardOval = Math.hypot((u - 0.5) / 0.225, (v - 0.56) / 0.135);
+      const mustacheOval = Math.hypot((u - 0.5) / 0.105, (v - 0.492) / 0.042);
+      const symZone = Math.max(1 - smoothstep(0.7, 1.05, beardOval), 1 - smoothstep(0.65, 1.05, mustacheOval)) * (1 - lipMask);
+
+      if (symZone <= 0.01) continue;
+
+      const idx = (y * w + x) * 4;
+      const mx = Math.max(0, Math.min(w - 1, w - 1 - x));
+      const midx = (y * w + mx) * 4;
+
+      // Blend slightly toward the darker/fuller twin in sparse mustache/cheek gaps so density looks groomed & even
+      const l1 = orig[idx]! * 0.3 + orig[idx + 1]! * 0.59 + orig[idx + 2]! * 0.11;
+      const l2 = orig[midx]! * 0.3 + orig[midx + 1]! * 0.59 + orig[midx + 2]! * 0.11;
+      const mirrorWeight = (l2 < l1 ? 0.62 : 0.38) * symZone;
+
+      d[idx] = Math.round(orig[idx]! * (1 - mirrorWeight) + orig[midx]! * mirrorWeight);
+      d[idx + 1] = Math.round(orig[idx + 1]! * (1 - mirrorWeight) + orig[midx + 1]! * mirrorWeight);
+      d[idx + 2] = Math.round(orig[idx + 2]! * (1 - mirrorWeight) + orig[midx + 2]! * mirrorWeight);
+    }
+  }
+
+  // Pass 2: Smooth continuous hair/beard/skin maturation (ZERO hard binary threshold edges!)
   for (let y = 0; y < h; y++) {
     const v = y / h;
     for (let x = 0; x < w; x++) {
@@ -66,58 +107,77 @@ export function createMaturedHeadTexture(sourceTex: THREE.Texture | null): THREE
       let b = d[idx + 2]!;
 
       const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+      const redness = (r - b) / 255;
 
-      // Face oval vs outer scalp/sideburns on AvatarHead UV map
+      // Soft masks for anatomical UV zones
       const dxFace = (u - 0.5) / 0.23;
       const dyFace = (v - 0.37) / 0.24;
-      const insideFace = dxFace * dxFace + dyFace * dyFace < 1.0;
+      const faceDist = Math.hypot(dxFace, dyFace);
+      const scalpMask = smoothstep(0.92, 1.08, faceDist) * (1 - smoothstep(0.58, 0.66, v));
 
-      const inBeardZone = u > 0.26 && u < 0.74 && v > 0.43 && v < 0.69;
-      const inLeftBrow = u > 0.35 && u < 0.465 && v > 0.255 && v < 0.315;
-      const inRightBrow = u > 0.535 && u < 0.65 && v > 0.255 && v < 0.315;
+      const lipDist = Math.hypot((u - 0.5) / 0.07, (v - 0.52) / 0.029);
+      const lipMask = 1 - smoothstep(0.75, 1.28, lipDist);
+
+      const beardOval = Math.hypot((u - 0.5) / 0.23, (v - 0.565) / 0.135);
+      const mustacheOval = Math.hypot((u - 0.5) / 0.105, (v - 0.492) / 0.042);
+      const beardZoneMask =
+        Math.max(1 - smoothstep(0.75, 1.08, beardOval), 1 - smoothstep(0.68, 1.08, mustacheOval)) *
+        (1 - lipMask);
+
+      const leftBrowMask = 1 - smoothstep(0.65, 1.1, Math.hypot((u - 0.408) / 0.058, (v - 0.285) / 0.028));
+      const rightBrowMask = 1 - smoothstep(0.65, 1.1, Math.hypot((u - 0.592) / 0.058, (v - 0.285) / 0.028));
+      const browMask = Math.max(leftBrowMask, rightBrowMask);
 
       const leftTempleDist = Math.hypot((u - 0.265) / 0.055, (v - 0.34) / 0.095);
       const rightTempleDist = Math.hypot((u - 0.735) / 0.055, (v - 0.34) / 0.095);
       const templeSilverMask = Math.max(0, 1 - Math.min(leftTempleDist, rightTempleDist));
 
-      const redness = (r - b) / 255;
-      const isHairColor =
-        (!insideFace && v < 0.64 && lum < 0.66 && redness > 0.08) ||
-        (inBeardZone && lum < 0.63 && redness > 0.13) ||
-        ((inLeftBrow || inRightBrow) && lum < 0.62 && redness > 0.09);
+      // Continuous feathered hair probability (completely eliminates harsh patchy dark/light cutouts!)
+      const scalpHairW = scalpMask * smoothstep(0.72, 0.48, lum) * smoothstep(0.05, 0.16, redness);
+      const beardHairW = beardZoneMask * smoothstep(0.73, 0.46, lum) * smoothstep(0.09, 0.22, redness);
+      const browHairW = browMask * smoothstep(0.7, 0.46, lum) * smoothstep(0.06, 0.18, redness);
+      const hairW = Math.min(1, Math.max(scalpHairW, beardHairW, browHairW));
 
-      if (isHairColor) {
-        // Rich dark espresso-chestnut hair & fuller weathered beard
-        const darkFactor = inBeardZone ? 0.68 : 0.58;
-        r = r * darkFactor * 0.88;
-        g = g * darkFactor * 0.92;
-        b = b * darkFactor * 1.08;
+      // Sun-weathered warm olive-bronze skin target
+      const skinR = r * 0.955;
+      const skinG = g * 0.94;
+      const skinB = b * 0.905;
 
-        // Distinguished silver-grey temple streaks
-        if (templeSilverMask > 0.05) {
-          const streakNoise = Math.sin(y * 0.45 + x * 0.12) * 0.5 + 0.5;
-          const silverMix = templeSilverMask * (0.26 + 0.36 * streakNoise) * (0.65 + rand() * 0.35);
-          const silverLum = 152 + streakNoise * 34;
-          r = r * (1 - silverMix) + silverLum * silverMix;
-          g = g * (1 - silverMix) + (silverLum + 2) * silverMix;
-          b = b * (1 - silverMix) + (silverLum + 8) * silverMix;
-        }
+      // Rich uniform dark espresso-chestnut hair/beard target
+      const darkFactor = beardHairW > scalpHairW ? 0.67 : 0.58;
+      let hairR = r * darkFactor * 0.87;
+      let hairG = g * darkFactor * 0.92;
+      let hairB = b * darkFactor * 1.09;
 
-        // Subtle salt-and-pepper flecks along jaw/chin edges of the beard
-        if (inBeardZone && v > 0.52 && (Math.abs(u - 0.5) > 0.07 || v > 0.59)) {
-          if (rand() < 0.045) {
-            const pepper = 0.38;
-            r = r * (1 - pepper) + 168 * pepper;
-            g = g * (1 - pepper) + 168 * pepper;
-            b = b * (1 - pepper) + 172 * pepper;
-          }
-        }
-      } else {
-        // Sun-weathered warm olive-bronze complexion (removes pale youthful rosy cast)
-        r = r * 0.955;
-        g = g * 0.94;
-        b = b * 0.905;
+      // Evenly reinforce subtle mustache & chin tone so both sides read equally dense and well-groomed
+      if (beardZoneMask > 0.15) {
+        const groomEven = beardZoneMask * 0.14 * smoothstep(0.74, 0.5, lum);
+        hairR = hairR * (1 - groomEven) + 74 * groomEven;
+        hairG = hairG * (1 - groomEven) + 52 * groomEven;
+        hairB = hairB * (1 - groomEven) + 39 * groomEven;
       }
+
+      // Distinguished silver-grey weathering streaks at the temples
+      if (templeSilverMask > 0.05 && scalpHairW > 0.2) {
+        const streakNoise = Math.sin(y * 0.45 + x * 0.12) * 0.5 + 0.5;
+        const silverMix = templeSilverMask * (0.24 + 0.34 * streakNoise) * (0.65 + rand() * 0.35);
+        const silverLum = 152 + streakNoise * 32;
+        hairR = hairR * (1 - silverMix) + silverLum * silverMix;
+        hairG = hairG * (1 - silverMix) + (silverLum + 2) * silverMix;
+        hairB = hairB * (1 - silverMix) + (silverLum + 8) * silverMix;
+      }
+
+      // Subtle, evenly distributed salt-and-pepper flecks strictly along lower jaw edges (not patchy on mustache!)
+      if (beardHairW > 0.55 && v > 0.56 && Math.abs(u - 0.5) > 0.085 && rand() < 0.03) {
+        const pepper = 0.32;
+        hairR = hairR * (1 - pepper) + 165 * pepper;
+        hairG = hairG * (1 - pepper) + 165 * pepper;
+        hairB = hairB * (1 - pepper) + 170 * pepper;
+      }
+
+      r = skinR * (1 - hairW) + hairR * hairW;
+      g = skinG * (1 - hairW) + hairG * hairW;
+      b = skinB * (1 - hairW) + hairB * hairW;
 
       d[idx] = Math.max(0, Math.min(255, Math.round(r)));
       d[idx + 1] = Math.max(0, Math.min(255, Math.round(g)));

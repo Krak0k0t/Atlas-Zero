@@ -2,7 +2,10 @@ import type { EventBus } from '../core/EventBus';
 import type { InspectContent, InteractableObject, PerformanceTelemetry } from '../core/types';
 import type { SettingsManager } from '../settings/SettingsManager';
 import type { JournalSystem } from '../systems/JournalSystem';
+import type { StorySequenceSystem } from '../systems/StorySequenceSystem';
+import { AtlasModal } from './AtlasModal';
 import { JournalModal } from './JournalModal';
+import { LetterModal } from './LetterModal';
 import { PauseModal } from './PauseModal';
 import { SettingsModal } from './SettingsModal';
 
@@ -10,6 +13,7 @@ export interface UICallbacks {
   onOverlayStateChanged: (anyModalOpen: boolean) => void;
   onToggleCameraMode: () => void;
   onResetPlayer: () => void;
+  onResetProgress: () => void;
   onExitSpyglass: () => void;
 }
 
@@ -17,6 +21,7 @@ export class UIManager {
   private readonly root: HTMLElement;
   private readonly bus: EventBus;
   private readonly journal: JournalSystem;
+  private readonly story: StorySequenceSystem;
   private readonly settings: SettingsManager;
   private readonly callbacks: UICallbacks;
 
@@ -30,6 +35,10 @@ export class UIManager {
   private readonly lookHintEl: HTMLDivElement;
   private readonly telemetryEl: HTMLDivElement;
   private readonly objectiveTextEl: HTMLDivElement;
+  private readonly objectiveStepsEl: HTMLDivElement;
+  private readonly storyBannerEl: HTMLDivElement;
+  private readonly storyBannerKickerEl: HTMLDivElement;
+  private readonly storyBannerTextEl: HTMLDivElement;
   private readonly journalBadgeEl: HTMLSpanElement;
   private readonly toastStackEl: HTMLDivElement;
   private readonly spyglassOverlayEl: HTMLDivElement;
@@ -41,10 +50,13 @@ export class UIManager {
   private readonly journalModal: JournalModal;
   private readonly settingsModal: SettingsModal;
   private readonly pauseModal: PauseModal;
+  private readonly letterModal: LetterModal;
+  private readonly atlasModal: AtlasModal;
 
   private inspectOpen = false;
   private spyglassActive = false;
   private pointerLocked = false;
+  private bannerTimeoutId: number | null = null;
   private readonly unsubs: Array<() => void> = [];
   private readonly activeTimeouts = new Set<number>();
 
@@ -52,12 +64,14 @@ export class UIManager {
     root: HTMLElement,
     bus: EventBus,
     journal: JournalSystem,
+    story: StorySequenceSystem,
     settings: SettingsManager,
     callbacks: UICallbacks
   ) {
     this.root = root;
     this.bus = bus;
     this.journal = journal;
+    this.story = story;
     this.settings = settings;
     this.callbacks = callbacks;
 
@@ -123,14 +137,29 @@ export class UIManager {
     this.compassCardinalEl = compass.querySelector('#hud-compass-cardinal') as HTMLSpanElement;
     this.compassDegEl = compass.querySelector('#hud-compass-deg') as HTMLDivElement;
 
-    // --- ACTIVE OBJECTIVE TRACKER ---
+    // --- ACTIVE OBJECTIVE TRACKER (Task 4 modular active quest + live sub-step checklist) ---
     const objTracker = document.createElement('aside');
     objTracker.className = 'objective-tracker';
     objTracker.innerHTML = `<div class="objective-kicker">Текущая задача</div>`;
     this.objectiveTextEl = document.createElement('div');
+    this.objectiveTextEl.id = 'hud-objective-text';
     this.objectiveTextEl.className = 'objective-text';
-    objTracker.appendChild(this.objectiveTextEl);
+    this.objectiveStepsEl = document.createElement('div');
+    this.objectiveStepsEl.id = 'hud-objective-steps';
+    this.objectiveStepsEl.className = 'objective-steps';
+    objTracker.append(this.objectiveTextEl, this.objectiveStepsEl);
     this.root.appendChild(objTracker);
+
+    // --- ATMOSPHERIC NON-BLOCKING STORY BANNER (Scene 1 Awakening & Scene 5 Finale) ---
+    this.storyBannerEl = document.createElement('div');
+    this.storyBannerEl.id = 'story-banner';
+    this.storyBannerEl.className = 'story-banner hidden';
+    this.storyBannerKickerEl = document.createElement('div');
+    this.storyBannerKickerEl.className = 'story-banner-kicker';
+    this.storyBannerTextEl = document.createElement('div');
+    this.storyBannerTextEl.className = 'story-banner-text';
+    this.storyBannerEl.append(this.storyBannerKickerEl, this.storyBannerTextEl);
+    this.root.appendChild(this.storyBannerEl);
 
     // --- CENTER RETICLE & INTERACTION PROMPT ---
     this.reticleEl = document.createElement('div');
@@ -244,8 +273,18 @@ export class UIManager {
     this.root.appendChild(this.inspectBackdropEl);
 
     // --- MODALS ---
-    this.journalModal = new JournalModal(this.root, this.journal, () => this.closeAllModals());
+    this.journalModal = new JournalModal(this.root, this.journal, this.story, () => this.closeAllModals());
     this.settingsModal = new SettingsModal(this.root, this.settings, () => this.closeAllModals());
+    this.letterModal = new LetterModal(this.root, {
+      onReadAcknowledged: () => this.story.markCaptainLetterRead(),
+      onClose: () => this.closeAllModals(),
+    });
+    this.atlasModal = new AtlasModal(this.root, {
+      onIliarRevealed: () => this.story.markAtlasIliarRevealed(),
+      onOwnerRecordRevealed: () => this.story.markAtlasOwnerRecordRevealed(),
+      onOpenJournal: () => this.openJournal('objectives'),
+      onClose: () => this.closeAllModals(),
+    });
     this.pauseModal = new PauseModal(this.root, {
       onResume: () => this.closeAllModals(),
       onOpenJournal: () => this.openJournal(),
@@ -256,6 +295,10 @@ export class UIManager {
       },
       onResetPosition: () => {
         this.callbacks.onResetPlayer();
+        this.closeAllModals();
+      },
+      onResetProgress: () => {
+        this.callbacks.onResetProgress();
         this.closeAllModals();
       },
     });
@@ -270,6 +313,8 @@ export class UIManager {
       this.journalModal.isOpen() ||
       this.settingsModal.isOpen() ||
       this.pauseModal.isOpen() ||
+      this.letterModal.isOpen() ||
+      this.atlasModal.isOpen() ||
       this.inspectOpen
     );
   }
@@ -352,9 +397,15 @@ export class UIManager {
   }
 
   private closeAllInternal(): void {
+    // If closing LetterModal via Esc or backdrop, ensure the letter still registers as read
+    if (this.letterModal.isOpen()) {
+      this.story.markCaptainLetterRead();
+    }
     this.journalModal.close();
     this.settingsModal.close();
     this.pauseModal.close();
+    this.letterModal.close();
+    this.atlasModal.close();
     this.inspectOpen = false;
     this.inspectBackdropEl.classList.add('hidden');
   }
@@ -369,6 +420,25 @@ export class UIManager {
     this.unsubs.push(
       this.bus.on('interaction:focus', ({ target }) => this.renderPrompt(target)),
       this.bus.on('interaction:inspect', ({ content }) => this.openInspect(content)),
+      this.bus.on('story:letterOpen', ({ alreadyRead }) => {
+        this.closeAllInternal();
+        this.letterModal.open(alreadyRead);
+        this.notifyOverlayState();
+      }),
+      this.bus.on('story:atlasOpen', (payload) => {
+        this.closeAllInternal();
+        this.atlasModal.open(payload);
+        this.notifyOverlayState();
+      }),
+      this.bus.on('story:banner', ({ kicker, text, durationMs, kind }) => {
+        this.showStoryBanner(kicker, text, durationMs ?? 7000, kind ?? 'prologue');
+      }),
+      this.bus.on('story:updated', () => {
+        this.refreshObjectiveTracker();
+        if (this.journalModal.isOpen()) {
+          this.journalModal.render();
+        }
+      }),
       this.bus.on('spyglass:changed', ({ active }) => {
         this.spyglassActive = active;
         this.spyglassOverlayEl.classList.toggle('hidden', !active);
@@ -424,13 +494,55 @@ export class UIManager {
   }
 
   private refreshObjectiveTracker(): void {
-    const next = this.journal.getObjectives().find((o) => !o.completed);
-    if (next) {
-      this.objectiveTextEl.textContent = next.title;
-    } else {
+    const primary = this.story.getPrimaryQuest();
+    if (!primary) {
       this.objectiveTextEl.textContent =
-        'Палуба «Меридиана» осмотрена. Все первичные улики внесены в журнал экспедиции.';
+        'Экспедиция готова. Координаты Атласа ждут проверки в открытом море.';
+      this.objectiveStepsEl.innerHTML = '';
+      return;
     }
+
+    this.objectiveTextEl.textContent = primary.definition.title;
+    if (primary.definition.steps.length > 0 && primary.definition.category !== 'mystery') {
+      this.objectiveStepsEl.innerHTML = primary.definition.steps
+        .map((st) => {
+          const done = primary.completedStepIds.includes(st.id);
+          return `<div class="objective-step-pill${done ? ' done' : ''}"><span>${done ? '✓' : '○'}</span><span>${st.label}</span></div>`;
+        })
+        .join('');
+    } else {
+      this.objectiveStepsEl.innerHTML = `<div class="objective-step-pill"><span>◆</span><span>${primary.definition.steps[0]?.label ?? ''}</span></div>`;
+    }
+  }
+
+  private showStoryBanner(
+    kicker: string,
+    text: string,
+    durationMs: number,
+    kind: 'prologue' | 'finale'
+  ): void {
+    if (this.bannerTimeoutId !== null) {
+      window.clearTimeout(this.bannerTimeoutId);
+      this.bannerTimeoutId = null;
+    }
+    this.storyBannerKickerEl.textContent = kicker;
+    this.storyBannerTextEl.textContent = text;
+    this.storyBannerEl.classList.remove('hidden', 'fade-out', 'prologue', 'finale');
+    this.storyBannerEl.classList.add(kind);
+
+    this.bannerTimeoutId = window.setTimeout(() => {
+      this.storyBannerEl.classList.add('fade-out');
+      const hideId = window.setTimeout(() => {
+        this.activeTimeouts.delete(hideId);
+        this.storyBannerEl.classList.add('hidden');
+      }, 650);
+      this.activeTimeouts.add(hideId);
+      this.bannerTimeoutId = null;
+    }, durationMs);
+  }
+
+  public triggerAtlasRevealForTest(): void {
+    this.atlasModal.triggerIliarInspection();
   }
 
   private renderTelemetry(stats: PerformanceTelemetry): void {
@@ -465,6 +577,11 @@ export class UIManager {
   public dispose(): void {
     for (const unsub of this.unsubs) unsub();
     this.unsubs.length = 0;
+    if (this.bannerTimeoutId !== null) {
+      window.clearTimeout(this.bannerTimeoutId);
+      this.bannerTimeoutId = null;
+    }
+    this.atlasModal.dispose();
     for (const timer of this.activeTimeouts) {
       window.clearTimeout(timer);
     }

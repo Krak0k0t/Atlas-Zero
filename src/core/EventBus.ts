@@ -21,6 +21,10 @@ export interface GameEventMap {
   'toast:show': { title: string; message: string; kind?: 'info' | 'discovery' | 'warning' };
   'telemetry:updated': PerformanceTelemetry;
   'audio:sfx': { effect: 'bell' | 'parchment' | 'click' | 'footstep' | 'spyglass' | 'creak' };
+  'story:letterOpen': { alreadyRead: boolean };
+  'story:atlasOpen': { iliarRevealed: boolean; ownerRecordRevealed: boolean; letterRead: boolean };
+  'story:banner': { kicker: string; text: string; durationMs?: number; kind?: 'prologue' | 'finale' };
+  'story:updated': { stage: string };
 }
 
 type Listener<T> = (payload: T) => void;

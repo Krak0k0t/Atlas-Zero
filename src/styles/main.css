@@ -1121,4 +1121,514 @@ body,
     flex-direction: column;
     align-items: flex-start;
   }
+
+  .atlas-folio {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* =========================================================
+   Task 4: Historic Expedition Story Banner, Letter & Atlas UI
+   ========================================================= */
+.objective-steps {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.objective-step-pill {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: 0.74rem;
+  line-height: 1.32;
+  color: var(--text-secondary);
+}
+
+.objective-step-pill span:first-child {
+  color: var(--gold-primary);
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.objective-step-pill.done {
+  color: #a4d2bc;
+  text-decoration: line-through;
+  opacity: 0.85;
+}
+
+.objective-step-pill.done span:first-child {
+  color: #6bc49c;
+}
+
+.story-banner {
+  position: fixed;
+  top: 96px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 25;
+  max-width: min(680px, calc(100vw - 40px));
+  padding: 16px 28px;
+  text-align: center;
+  background: linear-gradient(180deg, rgba(13, 18, 26, 0.92), rgba(9, 13, 20, 0.86));
+  border: 1px solid var(--gold-muted);
+  border-top: 2px solid var(--gold-bright);
+  border-radius: var(--radius-sm);
+  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.55);
+  pointer-events: none;
+  animation: storyBannerIn 0.55s ease forwards;
+  transition: opacity 0.6s ease, transform 0.6s ease;
+}
+
+.story-banner.finale {
+  border-color: var(--gold-bright);
+  background: linear-gradient(180deg, rgba(24, 20, 14, 0.94), rgba(11, 14, 21, 0.92));
+  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.65), 0 0 28px rgba(201, 161, 90, 0.22);
+}
+
+.story-banner.fade-out {
+  opacity: 0;
+  transform: translateX(-50%) translateY(-8px);
+}
+
+.story-banner-kicker {
+  font-size: 0.68rem;
+  letter-spacing: 0.22em;
+  text-transform: uppercase;
+  color: var(--gold-primary);
+  margin-bottom: 6px;
+}
+
+.story-banner-text {
+  font-family: var(--font-display);
+  font-size: 1.06rem;
+  font-style: italic;
+  line-height: 1.5;
+  color: #f4ead6;
+}
+
+@keyframes storyBannerIn {
+  from {
+    opacity: 0;
+    transform: translateX(-50%) translateY(-10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0);
+  }
+}
+
+/* Aged Parchment Letter Modal (Captain Adrian Vale) */
+.rpg-modal.letter-modal {
+  width: min(640px, 100%);
+  padding: 20px;
+  background: linear-gradient(160deg, rgba(24, 18, 13, 0.96), rgba(12, 10, 9, 0.98));
+  border: 1px solid #b68d4c;
+  box-shadow: 0 28px 64px rgba(0, 0, 0, 0.72), inset 0 0 0 1px rgba(235, 202, 136, 0.16);
+}
+
+.letter-close {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  z-index: 3;
+}
+
+.parchment-sheet {
+  position: relative;
+  padding: 30px 34px 26px;
+  background: radial-gradient(circle at 50% 35%, #f5e9ce 0%, #e4cf9f 68%, #c9ac74 100%);
+  color: #2b1b0e;
+  border: 1px solid #8a6636;
+  box-shadow: inset 0 0 36px rgba(90, 56, 20, 0.28), 0 8px 24px rgba(0, 0, 0, 0.35);
+  border-radius: 3px;
+}
+
+.parchment-header {
+  text-align: center;
+  margin-bottom: 18px;
+}
+
+.parchment-kicker {
+  font-size: 0.68rem;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: #704b24;
+}
+
+.parchment-title {
+  margin-top: 4px;
+  font-family: var(--font-display);
+  font-size: 1.45rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: #2e1a0b;
+}
+
+.parchment-ornament {
+  margin-top: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  color: #8b5d2b;
+  font-size: 0.85rem;
+}
+
+.parchment-ornament::before,
+.parchment-ornament::after {
+  content: '';
+  width: 72px;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, #8b5d2b, transparent);
+}
+
+.parchment-body {
+  font-family: Georgia, 'Times New Roman', serif;
+  font-size: 0.98rem;
+  line-height: 1.68;
+  color: #2a190c;
+}
+
+.parchment-body p + p {
+  margin-top: 12px;
+}
+
+.parchment-emphasis {
+  font-style: italic;
+  font-weight: 600;
+  color: #5c1c14;
+}
+
+.parchment-footer-sign {
+  margin-top: 22px;
+  padding-top: 14px;
+  border-top: 1px solid rgba(112, 75, 36, 0.35);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.wax-seal {
+  width: 50px;
+  height: 50px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, #b53429, #761611 72%, #4a0b08 100%);
+  border: 2px solid #9c2b22;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.42), inset 0 1px 4px rgba(255, 196, 178, 0.3);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--font-display);
+  font-size: 0.82rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: #f3ccb8;
+  flex-shrink: 0;
+}
+
+.parchment-signature {
+  text-align: right;
+}
+
+.signature-name {
+  font-family: var(--font-display);
+  font-size: 1.18rem;
+  font-style: italic;
+  font-weight: 600;
+  color: #2d180a;
+}
+
+.signature-sub {
+  font-size: 0.74rem;
+  color: #6b4924;
+}
+
+.letter-actions {
+  margin-top: 16px;
+  display: flex;
+  justify-content: flex-end;
+}
+
+/* Interactive Atlas Zero Folio Modal */
+.rpg-modal.atlas-modal {
+  width: min(980px, 100%);
+  max-height: min(88vh, 760px);
+}
+
+.atlas-header-right {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.atlas-status-pill {
+  padding: 4px 10px;
+  font-size: 0.72rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--gold-bright);
+  background: rgba(201, 161, 90, 0.14);
+  border: 1px solid var(--gold-muted);
+  border-radius: 99px;
+}
+
+.atlas-folio {
+  display: grid;
+  grid-template-columns: 1.35fr 1fr;
+  gap: 18px;
+  padding: 18px 22px;
+  overflow-y: auto;
+  flex: 1;
+  background: linear-gradient(90deg, rgba(16, 13, 10, 0.8), rgba(26, 20, 14, 0.82), rgba(16, 13, 10, 0.8));
+}
+
+.atlas-page {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+  background: linear-gradient(165deg, rgba(240, 224, 189, 0.08), rgba(16, 18, 24, 0.55));
+  border: 1px solid var(--gold-hairline);
+  border-radius: var(--radius-sm);
+}
+
+.atlas-page-label {
+  font-size: 0.7rem;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--gold-primary);
+}
+
+.atlas-map-stage {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 540 / 360;
+  border: 1px solid #96723c;
+  border-radius: 2px;
+  overflow: hidden;
+  box-shadow: inset 0 0 24px rgba(34, 20, 8, 0.45);
+}
+
+.atlas-svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.atlas-iliar-contour {
+  opacity: 0.25;
+  transition: opacity 0.8s ease;
+}
+
+.atlas-iliar-contour.revealed {
+  opacity: 1;
+}
+
+.atlas-map-pin {
+  position: absolute;
+  left: 72.8%;
+  top: 43.8%;
+  transform: translate(-50%, -50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px 5px 7px;
+  background: rgba(34, 15, 11, 0.88);
+  border: 1px solid #e7b55c;
+  border-radius: 99px;
+  color: #f9e8c3;
+  font-family: var(--font-display);
+  font-size: 0.76rem;
+  letter-spacing: 0.1em;
+  cursor: pointer;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
+  transition: transform 0.2s ease, background 0.2s ease;
+}
+
+.atlas-map-pin:hover {
+  transform: translate(-50%, -50%) scale(1.07);
+  background: rgba(98, 28, 20, 0.94);
+}
+
+.pin-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #f0b650;
+  box-shadow: 0 0 8px #ffb940;
+}
+
+.pin-pulse {
+  position: absolute;
+  left: 11px;
+  top: 50%;
+  width: 18px;
+  height: 18px;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  border: 1.5px solid #ffba48;
+  animation: atlasPinPulse 1.8s ease-out infinite;
+}
+
+.atlas-map-pin.discovered .pin-pulse {
+  animation: none;
+  opacity: 0;
+}
+
+@keyframes atlasPinPulse {
+  0% {
+    transform: translate(-50%, -50%) scale(0.7);
+    opacity: 0.95;
+  }
+  100% {
+    transform: translate(-50%, -50%) scale(2.1);
+    opacity: 0;
+  }
+}
+
+.atlas-ledger-content {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  flex: 1;
+}
+
+.atlas-note,
+.atlas-inscription,
+.atlas-owner-reveal {
+  padding: 13px 15px;
+  border-radius: var(--radius-sm);
+  font-size: 0.85rem;
+  line-height: 1.52;
+}
+
+.atlas-note {
+  background: rgba(244, 232, 200, 0.06);
+  border: 1px solid var(--gold-hairline);
+  color: var(--text-primary);
+}
+
+.atlas-note-kicker {
+  font-size: 0.68rem;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--gold-primary);
+  margin-bottom: 5px;
+}
+
+.atlas-registry-warn {
+  padding: 10px 12px;
+  background: rgba(154, 48, 36, 0.16);
+  border: 1px solid rgba(208, 92, 74, 0.45);
+  border-radius: var(--radius-sm);
+  font-size: 0.8rem;
+  line-height: 1.45;
+  color: #f4d3c9;
+}
+
+.atlas-inscription {
+  background: linear-gradient(160deg, rgba(236, 214, 166, 0.16), rgba(180, 134, 62, 0.08));
+  border: 1px solid var(--gold-primary);
+  color: #f7ebd2;
+}
+
+.atlas-quote-strong {
+  font-family: var(--font-display);
+  font-size: 0.96rem;
+  line-height: 1.5;
+  color: var(--gold-bright);
+}
+
+.atlas-waiting-ink {
+  font-size: 0.78rem;
+  font-style: italic;
+  color: var(--gold-primary);
+  animation: pulseInk 1.2s ease-in-out infinite;
+}
+
+@keyframes pulseInk {
+  0%, 100% { opacity: 0.45; }
+  50% { opacity: 1; }
+}
+
+.atlas-owner-reveal {
+  background: linear-gradient(165deg, rgba(212, 164, 72, 0.2), rgba(76, 30, 20, 0.25));
+  border: 1px solid #f0cb7f;
+  box-shadow: 0 0 22px rgba(212, 164, 72, 0.18);
+  animation: toastIn 0.45s ease forwards;
+}
+
+.atlas-owner-line {
+  font-family: var(--font-display);
+  font-size: 1rem;
+  font-style: italic;
+  font-weight: 600;
+  color: #ffe3a8;
+}
+
+.atlas-owner-hint {
+  margin-top: 6px;
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+}
+
+.atlas-action-btn {
+  width: 100%;
+  margin-top: auto;
+}
+
+/* Quest Cards in Journal Modal */
+.quest-card-body {
+  flex: 1;
+}
+
+.quest-tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 2px 7px;
+  font-size: 0.66rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  border-radius: 3px;
+  background: rgba(201, 161, 90, 0.16);
+  color: var(--gold-bright);
+  border: 1px solid var(--gold-hairline);
+  vertical-align: middle;
+}
+
+.quest-tag-mystery {
+  background: rgba(164, 52, 38, 0.22);
+  color: #f3c4b5;
+  border-color: rgba(214, 98, 80, 0.45);
+}
+
+.quest-step-list {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.quest-step-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+}
+
+.quest-step-row span:first-child {
+  color: var(--gold-primary);
+}
+
+.quest-step-row.done {
+  color: #a4d2bc;
+  text-decoration: line-through;
+}
+
+.quest-step-row.done span:first-child {
+  color: #6bc49c;
 }

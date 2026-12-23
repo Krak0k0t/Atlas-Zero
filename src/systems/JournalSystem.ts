@@ -175,6 +175,35 @@ export class JournalSystem {
         ],
         unlocked: false,
       },
+      {
+        id: 'entry_atlas_owner_mystery',
+        title: 'Атлас знает ваше имя',
+        dateLabel: 'День 1 · Атлас Нуля · Илиар',
+        category: 'Свидетельство',
+        summary:
+          'Самостоятельная запись Атласа: «Илиар. Население: 18 420 человек. Последнее подтверждённое существование: 412 лет назад».',
+        details: [
+          'Во всех известных географических реестрах Морвена, Аркхейма и Валериона город Илиар отсутствует. Тем не менее Атлас Нуля самостоятельно нанёс его береговую линию и координаты.',
+          'Спустя мгновение под отметкой проступила вторая строка: «В архиве обнаружена запись, относящаяся к владельцу Атласа». Необходимо выяснить, почему древняя карта хранит след именно вашего имени.',
+        ],
+        quote: '«В архиве обнаружена запись, относящаяся к владельцу Атласа.»',
+        unlocked: false,
+      },
+      {
+        id: 'entry_expedition_ready',
+        title: 'Готовность «Меридиана» к выходу в море',
+        dateLabel: 'День 1 · Завершение осмотра судна',
+        category: 'Наблюдение',
+        summary:
+          'Навигационные приборы, штурвал и экспедиционные ящики проверены: корабль полностью готов к выходу из бухты.',
+        details: [
+          'Все ключевые системы судна и припасы приведены в порядок. Однако координаты, самостоятельно проступившие в Атласе Нуля, не совпадают ни с одной известной морской картой Эйдора.',
+          'Следующий шаг экспедиции — проложить курс к этим аномальным координатам и раскрыть тайну Илиара.',
+        ],
+        quote:
+          '«Экспедиция готова. Но координаты, появившиеся в Атласе, не соответствуют ни одной известной карте.»',
+        unlocked: false,
+      },
     ];
 
     this.codex = [
@@ -318,5 +347,36 @@ export class JournalSystem {
       completed: required.filter((o) => o.completed).length,
       total: required.length,
     };
+  }
+
+  public exportState(): { unlockedEntryIds: string[]; completedObjectiveIds: string[] } {
+    return {
+      unlockedEntryIds: this.entries.filter((e) => e.unlocked).map((e) => e.id),
+      completedObjectiveIds: this.objectives.filter((o) => o.completed).map((o) => o.id),
+    };
+  }
+
+  public restoreState(unlockedEntryIds: readonly string[], completedObjectiveIds: readonly string[]): void {
+    const unlockedSet = new Set(unlockedEntryIds);
+    const completedSet = new Set(completedObjectiveIds);
+    for (const entry of this.entries) {
+      entry.unlocked = entry.id === 'entry_inheritance' || unlockedSet.has(entry.id);
+    }
+    for (const obj of this.objectives) {
+      obj.completed = completedSet.has(obj.id);
+    }
+    this.unreadCount = 0;
+    this.bus.emit('journal:updated', { unreadCount: 0 });
+  }
+
+  public resetState(): void {
+    for (const entry of this.entries) {
+      entry.unlocked = entry.id === 'entry_inheritance';
+    }
+    for (const obj of this.objectives) {
+      obj.completed = false;
+    }
+    this.unreadCount = 0;
+    this.bus.emit('journal:updated', { unreadCount: 0 });
   }
 }

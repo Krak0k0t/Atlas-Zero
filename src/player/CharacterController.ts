@@ -53,6 +53,14 @@ export class CharacterController {
     this.syncModelTransform();
   }
 
+  public setLocalPosition(x: number, y: number, z: number): void {
+    const resolved = this.ship.resolveWalkablePosition(this.spawnPos.x, this.spawnPos.z, x, z, y, 0.42);
+    this.localPos.set(resolved.x, Math.max(resolved.deck.height, y), resolved.z);
+    this.velocity.set(0, 0, 0);
+    this.grounded = true;
+    this.syncModelTransform();
+  }
+
   public getLocalPosition(target = new THREE.Vector3()): THREE.Vector3 {
     return target.copy(this.localPos);
   }

@@ -4,6 +4,7 @@ export interface PauseModalActions {
   onOpenSettings: () => void;
   onToggleCamera: () => void;
   onResetPosition: () => void;
+  onResetProgress: () => void;
 }
 
 export class PauseModal {
@@ -49,6 +50,7 @@ export class PauseModal {
     addButton('Настройки графики и управления', false, actions.onOpenSettings);
     addButton('Переключить вид камеры (3-е / 1-е лицо)', false, actions.onToggleCamera);
     addButton('Вернуться в центр палубы', false, actions.onResetPosition);
+    addButton('Начать последовательность заново (сброс сохранения)', false, actions.onResetProgress);
 
     body.appendChild(stack);
     modal.append(header, body);

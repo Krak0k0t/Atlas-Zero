@@ -3,16 +3,18 @@ import type { InspectContent } from '../core/types';
 import type { CameraController } from '../player/CameraController';
 import type { MeridianShip } from '../scene/MeridianShip';
 import type { JournalSystem } from '../systems/JournalSystem';
+import type { StorySequenceSystem } from '../systems/StorySequenceSystem';
 import type { InteractionSystem } from './InteractionSystem';
 
 /**
- * Wires the five lore-rich interactable objects on the Meridian deck
- * directly into the JournalSystem, CameraController (spyglass), AudioManager, and UI.
+ * Wires all eight lore-rich interactable objects on the Meridian deck
+ * directly into StorySequenceSystem, JournalSystem, CameraController (spyglass), AudioManager, and UI.
  */
 export function registerMeridianInteractables(
   interactions: InteractionSystem,
   ship: MeridianShip,
   journal: JournalSystem,
+  story: StorySequenceSystem,
   cameraController: CameraController,
   bus: EventBus
 ): void {
@@ -22,6 +24,7 @@ export function registerMeridianInteractables(
   ) => {
     bus.emit('audio:sfx', { effect: sfx });
     const unlockedNew = journal.unlockDiscovery(content.journalEntryId, content.objectiveId);
+    story.recordObjectInteraction(content.id);
     bus.emit('interaction:inspect', { content });
     if (unlockedNew) {
       bus.emit('toast:show', {
@@ -32,11 +35,11 @@ export function registerMeridianInteractables(
     }
   };
 
-  // 1. ATLAS ZERO on the central Cartographer's Navigation Table
+  // 1. ATLAS ZERO on the central Cartographer's Navigation Table -> opens dedicated interactive Atlas UI (Scene 4)
   interactions.register({
     id: 'atlas',
     label: 'Атлас Нуля',
-    actionVerb: 'Изучить',
+    actionVerb: 'Открыть Атлас',
     object3D: ship.anchors.atlas,
     radius: 3.1,
     getWorldPosition: (target) => {
@@ -46,29 +49,15 @@ export function registerMeridianInteractables(
     },
     setHighlighted: (active) => ship.setHighlight('atlas', active),
     onInteract: () => {
-      openInspect({
-        id: 'atlas',
-        title: 'Атлас Нуля',
-        subtitle: 'Картографический стол · Центр палубы',
-        category: 'artifact',
-        body: [
-          'Тяжёлый фолиант в латунном переплёте раскрыт на развороте, которого ещё вчера не было в архиве. Тонкие золотистые линии туши сами проступают на пергаменте, очерчивая гавань, крепостные стены и древний купол.',
-          'Подпись на краю листа гласит: «ИЛИАР». В архивах Аркхейма этот город официально считается исчезнувшим 412 лет назад. Но в аккуратном реестре его жителей выведена строка с вашим именем.',
-          'Атлас показывает не обычную географию — он фиксирует свидетельства версий мира, которые были исключены во время Переписывания.',
-        ],
-        quote:
-          '«Не пророчество и не приговор — лишь след, оставленный другой версией истории.»',
-        journalEntryId: 'entry_atlas_zero',
-        objectiveId: 'obj_inspect_atlas',
-      });
+      story.openAtlasZero();
     },
   });
 
-  // 2. Captain Adrian Vale's Sealed Chest & Letter outside the cabin door
+  // 2. Captain Adrian Vale's Sealed Chest & Letter -> opens dedicated parchment Letter UI (Scene 3)
   interactions.register({
     id: 'captain_chest',
-    label: 'Сундук капитана Вейла',
-    actionVerb: 'Осмотреть',
+    label: 'Письмо капитана Вейла',
+    actionVerb: 'Прочесть письмо',
     object3D: ship.anchors.captainChest,
     radius: 2.8,
     getWorldPosition: (target) => {
@@ -78,21 +67,7 @@ export function registerMeridianInteractables(
     },
     setHighlighted: (active) => ship.setHighlight('captain_chest', active),
     onInteract: () => {
-      openInspect({
-        id: 'captain_chest',
-        title: 'Завещание капитана Эдриана Вейла',
-        subtitle: 'Запечатанный сундук у капитанской каюты',
-        category: 'document',
-        body: [
-          'Под сломанной алой печатью лежит короткое письмо на плотной морской бумаге и старая дагерротипная фотография экспедиционной группы.',
-          'На снимке — пятеро человек, среди них сам Эдриан Вейл. Шестой участник стоит спиной к камере, но его дорожный плащ и перевязь в точности повторяют ваши. На обороте дата: «Илиар. 17 октября» — шесть лет назад.',
-          'Никто из команды «Меридиана» не помнит, чтобы вы когда-либо выходили с ними в море.',
-        ],
-        quote:
-          '«Не доверяй первой карте. И никогда не позволяй им узнать, что ты уже был в Илиаре.»',
-        journalEntryId: 'entry_captain_chest',
-        objectiveId: 'obj_captain_letter',
-      });
+      story.openCaptainLetter();
     },
   });
 
@@ -114,6 +89,7 @@ export function registerMeridianInteractables(
       const nextActive = !cameraController.isSpyglassActive();
       cameraController.setSpyglassActive(nextActive);
       if (nextActive) {
+        story.recordObjectInteraction('spyglass');
         const unlocked = journal.unlockDiscovery('entry_coast_vista', 'obj_spyglass_coast');
         if (unlocked) {
           bus.emit('toast:show', {
