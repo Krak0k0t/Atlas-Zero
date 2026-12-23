@@ -46,6 +46,7 @@ export class UIManager {
   private spyglassActive = false;
   private pointerLocked = false;
   private readonly unsubs: Array<() => void> = [];
+  private readonly activeTimeouts = new Set<number>();
 
   constructor(
     root: HTMLElement,
@@ -176,7 +177,7 @@ export class UIManager {
         <div class="control-row"><span class="control-kbd">Shift</span><span>Ускорение</span></div>
         <div class="control-row"><span class="control-kbd">Space</span><span>Прыжок</span></div>
         <div class="control-row"><span class="control-kbd">E</span><span>Взаимодействие</span></div>
-        <div class="control-row"><span class="control-kbd">V</span><span>3-е / 1-е лицо</span></div>
+        <div class="control-row"><span class="control-kbd">V / C</span><span>Камера / Лицо ГГ</span></div>
       </div>
     `;
     this.root.appendChild(this.controlsPanelEl);
@@ -435,7 +436,8 @@ export class UIManager {
   private renderTelemetry(stats: PerformanceTelemetry): void {
     this.telemetryEl.textContent =
       `FPS: ${stats.fps} (${stats.frameMs.toFixed(1)} ms)\n` +
-      `Draw Calls: ${stats.drawCalls} · Tris: ${(stats.triangles / 1000).toFixed(1)}k`;
+      `Draw: ${stats.drawCalls} · Tris: ${(stats.triangles / 1000).toFixed(1)}k\n` +
+      `GPU Geo: ${stats.geometries} · Tex: ${stats.textures}`;
   }
 
   private showToast(title: string, message: string): void {
@@ -447,15 +449,26 @@ export class UIManager {
     `;
     this.toastStackEl.appendChild(item);
 
-    window.setTimeout(() => {
+    const t1 = window.setTimeout(() => {
+      this.activeTimeouts.delete(t1);
       item.style.opacity = '0';
       item.style.transition = 'opacity 0.35s ease';
-      window.setTimeout(() => item.remove(), 380);
+      const t2 = window.setTimeout(() => {
+        this.activeTimeouts.delete(t2);
+        item.remove();
+      }, 380);
+      this.activeTimeouts.add(t2);
     }, 4200);
+    this.activeTimeouts.add(t1);
   }
 
   public dispose(): void {
     for (const unsub of this.unsubs) unsub();
     this.unsubs.length = 0;
+    for (const timer of this.activeTimeouts) {
+      window.clearTimeout(timer);
+    }
+    this.activeTimeouts.clear();
+    this.root.innerHTML = '';
   }
 }

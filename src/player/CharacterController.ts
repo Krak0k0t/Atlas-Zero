@@ -2,11 +2,15 @@ import * as THREE from 'three';
 import type { EventBus } from '../core/EventBus';
 import { MeridianShip } from '../scene/MeridianShip';
 import type { MovementInput } from './InputManager';
-import type { CharacterAnimState, ICharacterModel } from './PlayerCharacter';
+import type {
+  CharacterAnimState,
+  CharacterMotionContext,
+  ICharacterModel,
+} from './PlayerCharacter';
 
-const WALK_SPEED = 3.45;
-const RUN_SPEED = 5.65;
-const JUMP_VELOCITY = 5.45;
+const WALK_SPEED = 3.25;
+const RUN_SPEED = 5.45;
+const JUMP_VELOCITY = 5.35;
 const GRAVITY = -16.2;
 
 export class CharacterController {
@@ -21,8 +25,14 @@ export class CharacterController {
   private grounded = true;
   private footstepTimer = 0;
 
-  private readonly tmpWorld = new THREE.Vector3();
   private readonly spawnPos = new THREE.Vector3(-0.42, MeridianShip.MAIN_DECK_Y, 2.75);
+  private readonly motionCtx: CharacterMotionContext = {
+    state: 'idle',
+    speedNorm: 0,
+    turnRateRad: 0,
+    justLanded: false,
+    gazeTargetWorld: null,
+  };
 
   constructor(model: ICharacterModel, ship: MeridianShip, bus: EventBus) {
     this.model = model;
@@ -51,11 +61,19 @@ export class CharacterController {
   }
 
   public getEyeWorldPosition(target = new THREE.Vector3()): THREE.Vector3 {
-    return this.ship.root.localToWorld(target.set(this.localPos.x, this.localPos.y + 1.62, this.localPos.z));
+    return this.ship.root.localToWorld(target.set(this.localPos.x, this.localPos.y + 1.65, this.localPos.z));
+  }
+
+  public getFaceWorldPosition(target = new THREE.Vector3()): THREE.Vector3 {
+    return this.model.getFaceWorldPosition(target);
   }
 
   public getHeading(): number {
     return this.heading;
+  }
+
+  public setGazeTarget(worldTarget: THREE.Vector3 | null): void {
+    this.motionCtx.gazeTargetWorld = worldTarget;
   }
 
   public update(input: MovementInput, cameraYaw: number, elapsed: number, dt: number): void {
@@ -65,6 +83,7 @@ export class CharacterController {
 
     let desiredVx = 0;
     let desiredVz = 0;
+    let turnRateRad = 0;
 
     if (hasMove) {
       const nf = input.forward / moveLen;
@@ -82,15 +101,17 @@ export class CharacterController {
       desiredVx = dirX * targetSpeed;
       desiredVz = dirZ * targetSpeed;
 
-      // Smoothly turn character toward movement direction
+      // Smoothly turn character toward movement direction and compute natural angular bank rate
       const targetHeading = Math.atan2(-dirX, -dirZ);
       let delta = targetHeading - this.heading;
       while (delta > Math.PI) delta -= Math.PI * 2;
       while (delta < -Math.PI) delta += Math.PI * 2;
-      this.heading += delta * Math.min(1, dt * 11);
+      const stepYaw = delta * Math.min(1, dt * 9.5);
+      this.heading += stepYaw;
+      turnRateRad = stepYaw / Math.max(0.001, dt);
     }
 
-    const accel = this.grounded ? 14 : 5;
+    const accel = this.grounded ? 12.5 : 4.5;
     const blend = Math.min(1, dt * accel);
     this.velocity.x = THREE.MathUtils.lerp(this.velocity.x, desiredVx, blend);
     this.velocity.z = THREE.MathUtils.lerp(this.velocity.z, desiredVz, blend);
@@ -122,9 +143,11 @@ export class CharacterController {
     // Vertical integration & crisp deck landing / smooth stair descent
     const nextY = this.localPos.y + this.velocity.y * dt;
     const groundY = resolved.deck.height;
+    let justLanded = false;
 
     if (nextY <= groundY) {
-      if (!this.grounded && this.velocity.y < -2.2) {
+      if (!this.grounded && this.velocity.y < -1.8) {
+        justLanded = true;
         this.bus.emit('audio:sfx', { effect: 'footstep' });
       }
       this.localPos.y = groundY;
@@ -146,14 +169,14 @@ export class CharacterController {
     let animState: CharacterAnimState = 'idle';
     if (!this.grounded) {
       animState = 'jump';
-    } else if (horizSpeed > 4.2) {
+    } else if (horizSpeed > 4.0) {
       animState = 'run';
-    } else if (horizSpeed > 0.22) {
+    } else if (horizSpeed > 0.18) {
       animState = 'walk';
     }
 
-    if (this.grounded && horizSpeed > 0.4) {
-      this.footstepTimer -= dt * (animState === 'run' ? 2.85 : 1.95);
+    if (this.grounded && horizSpeed > 0.35) {
+      this.footstepTimer -= dt * (animState === 'run' ? 2.85 : 1.9);
       if (this.footstepTimer <= 0) {
         this.footstepTimer = 1;
         this.bus.emit('audio:sfx', { effect: 'footstep' });
@@ -162,9 +185,13 @@ export class CharacterController {
       this.footstepTimer = 0.25;
     }
 
-    this.model.updateAnimation(animState, Math.min(1, horizSpeed / WALK_SPEED), elapsed, dt);
+    this.motionCtx.state = animState;
+    this.motionCtx.speedNorm = horizSpeed / WALK_SPEED;
+    this.motionCtx.turnRateRad = turnRateRad;
+    this.motionCtx.justLanded = justLanded;
+
+    this.model.updateAnimation(this.motionCtx, elapsed, dt);
     this.ship.root.updateMatrixWorld(false);
-    this.tmpWorld.copy(this.localPos);
   }
 
   private syncModelTransform(): void {

@@ -1,8 +1,25 @@
 import type * as THREE from 'three';
 
-export type QualityLevel = 'low' | 'medium' | 'high';
+export type QualityLevel = 'low' | 'medium' | 'high' | 'ultra';
 export type TimeOfDayPreset = 'golden_dusk' | 'misty_dawn' | 'eydor_noon';
-export type CameraMode = 'third_person' | 'first_person';
+export type CameraMode = 'third_person' | 'first_person' | 'hero_closeup';
+
+export interface GraphicsQualityProfile {
+  label: string;
+  maxDpr: number;
+  shadowsEnabled: boolean;
+  shadowMapSize: number;
+  anisotropy: number;
+  postProcessing: boolean;
+  bloomStrength: number;
+  bloomRadius: number;
+  bloomThreshold: number;
+  mistEnabled: boolean;
+  mistScale: number;
+  cloudsEnabled: boolean;
+  motesEnabled: boolean;
+  oceanDetailLevel: number; // 1 = low, 2 = medium, 3 = high, 4 = ultra
+}
 
 export interface GameSettings {
   quality: QualityLevel;
@@ -75,6 +92,8 @@ export interface PerformanceTelemetry {
   frameMs: number;
   drawCalls: number;
   triangles: number;
+  geometries: number;
+  textures: number;
 }
 
 export interface DeckSample {

@@ -12,7 +12,10 @@ export class AudioManager {
   private volume: number;
   private paused = false;
   private initialized = false;
+  private disposed = false;
   private readonly unsubs: Array<() => void> = [];
+  private readonly activeNodes: AudioNode[] = [];
+  private readonly stoppableSources: AudioScheduledSourceNode[] = [];
 
   constructor(bus: EventBus, initialVolume: number) {
     this.volume = initialVolume;
@@ -145,6 +148,20 @@ export class AudioManager {
     waveLfo.start();
     windSource.start();
     windLfo.start();
+
+    this.stoppableSources.push(oceanSource, waveLfo, windSource, windLfo);
+    this.activeNodes.push(
+      oceanSource,
+      oceanFilter,
+      waveLfo,
+      waveLfoGain,
+      oceanLevel,
+      windSource,
+      windFilter,
+      windLfo,
+      windLfoGain,
+      windLevel
+    );
   }
 
   public playEffect(effect: 'bell' | 'parchment' | 'click' | 'footstep' | 'spyglass'): void {
@@ -225,11 +242,34 @@ export class AudioManager {
   }
 
   public dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
     for (const unsub of this.unsubs) unsub();
     this.unsubs.length = 0;
+
+    for (const src of this.stoppableSources) {
+      try {
+        src.stop();
+      } catch {
+        // Already stopped
+      }
+    }
+    this.stoppableSources.length = 0;
+
+    for (const node of this.activeNodes) {
+      try {
+        node.disconnect();
+      } catch {
+        // Ignore disconnect errors
+      }
+    }
+    this.activeNodes.length = 0;
+
     if (this.ctx) {
       void this.ctx.close().catch(() => undefined);
       this.ctx = null;
+      this.masterGain = null;
+      this.ambientGain = null;
     }
   }
 }

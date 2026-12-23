@@ -7,8 +7,8 @@ export interface ResourceErrorRecord {
 }
 
 /**
- * Centralized asset & procedural resource cache with graceful error recovery
- * and deterministic WebGL GPU memory cleanup.
+ * Centralized asset & procedural resource cache with graceful error recovery,
+ * anisotropy quality scaling, and leak-free WebGL GPU memory cleanup.
  */
 export class ResourceManager {
   private readonly textures = new Map<string, THREE.Texture>();
@@ -52,6 +52,17 @@ export class ResourceManager {
     return geometry;
   }
 
+  /** Dynamically updates anisotropic texture filtering on all cached textures for quality tiers */
+  public applyAnisotropy(anisotropy: number, rendererMaxAnisotropy: number): void {
+    const clamped = Math.max(1, Math.min(anisotropy, rendererMaxAnisotropy));
+    for (const tex of this.textures.values()) {
+      if (tex.anisotropy !== clamped) {
+        tex.anisotropy = clamped;
+        tex.needsUpdate = true;
+      }
+    }
+  }
+
   /**
    * Safe external texture loader for future custom models/assets.
    * Never crashes the scene if a file is missing; falls back to procedural texture.
@@ -76,6 +87,49 @@ export class ResourceManager {
       this.textures.set(key, fallback);
       return fallback;
     }
+  }
+
+  /**
+   * Recursively disposes geometries, materials, and uncached textures owned by an Object3D subtree.
+   * Preserves textures/materials registered in ResourceManager (which are disposed in disposeAll()).
+   */
+  public disposeObject3D(root: THREE.Object3D): void {
+    const managedTextures = new Set<THREE.Texture>(this.textures.values());
+    const managedMaterials = new Set<THREE.Material>(this.materials.values());
+    const managedGeometries = new Set<THREE.BufferGeometry>(this.geometries.values());
+
+    const disposedGeos = new Set<THREE.BufferGeometry>();
+    const disposedMats = new Set<THREE.Material>();
+    const disposedTexs = new Set<THREE.Texture>();
+
+    const disposeMatTextures = (mat: THREE.Material) => {
+      const record = mat as unknown as Record<string, unknown>;
+      for (const value of Object.values(record)) {
+        if (value instanceof THREE.Texture && !managedTextures.has(value) && !disposedTexs.has(value)) {
+          disposedTexs.add(value);
+          value.dispose();
+        }
+      }
+    };
+
+    root.traverse((node) => {
+      if (node instanceof THREE.Mesh || node instanceof THREE.Points || node instanceof THREE.Line) {
+        const geo = node.geometry as THREE.BufferGeometry | undefined;
+        if (geo && !managedGeometries.has(geo) && !disposedGeos.has(geo)) {
+          disposedGeos.add(geo);
+          geo.dispose();
+        }
+
+        const mats = Array.isArray(node.material) ? node.material : [node.material];
+        for (const mat of mats) {
+          if (mat && !managedMaterials.has(mat) && !disposedMats.has(mat)) {
+            disposedMats.add(mat);
+            disposeMatTextures(mat);
+            mat.dispose();
+          }
+        }
+      }
+    });
   }
 
   public recordError(key: string, message: string): void {

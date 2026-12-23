@@ -89,16 +89,17 @@ export class SettingsModal {
     const group = document.createElement('div');
     group.className = 'settings-group';
 
-    // 1. Graphics Quality
+    // 1. Graphics Quality (LOW / MEDIUM / HIGH / ULTRA)
     group.appendChild(
       this.createSegmentedRow<QualityLevel>(
         'Качество графики',
-        'Детализация теней, разрешение рендера, туман и атмосферные частицы',
+        'Тени, разрешение рендера, анизотропия, детализация волн и постобработка (Ультра)',
         s.quality,
         [
           { value: 'low', label: 'Низкое' },
           { value: 'medium', label: 'Среднее' },
           { value: 'high', label: 'Высокое' },
+          { value: 'ultra', label: 'Ультра' },
         ],
         (val) => {
           this.settingsManager.update('quality', val);
@@ -125,15 +126,16 @@ export class SettingsModal {
       )
     );
 
-    // 3. Camera Mode
+    // 3. Camera Mode (3rd Person / 1st Person / Hero Portrait Close-Up)
     group.appendChild(
       this.createSegmentedRow<CameraMode>(
-        'Режим камеры (клавиша V)',
-        'Свободный обзор от 3-го лица за плечом или вид от 1-го лица',
+        'Режим камеры (V / C)',
+        'Обзор от 3-го лица, от 1-го лица или портретный осмотр главного героя',
         s.cameraMode,
         [
-          { value: 'third_person', label: 'От 3-го лица' },
-          { value: 'first_person', label: 'От 1-го лица' },
+          { value: 'third_person', label: '3-е лицо' },
+          { value: 'first_person', label: '1-е лицо' },
+          { value: 'hero_closeup', label: 'Осмотр ГГ (C)' },
         ],
         (val) => {
           this.settingsManager.update('cameraMode', val);

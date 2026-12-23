@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { Sky } from 'three/examples/jsm/objects/Sky.js';
-import type { QualityLevel, TimeOfDayPreset } from '../core/types';
+import type { GraphicsQualityProfile, TimeOfDayPreset } from '../core/types';
 
 export interface AtmospherePalette {
   sunDirection: THREE.Vector3;
@@ -188,11 +188,10 @@ export class LightingSystem {
     return this.currentPreset;
   }
 
-  public applyQuality(quality: QualityLevel): void {
-    const mapSize = quality === 'high' ? 2048 : quality === 'medium' ? 1024 : 512;
-    this.sunLight.castShadow = quality !== 'low';
-    if (this.sunLight.shadow.mapSize.x !== mapSize) {
-      this.sunLight.shadow.mapSize.set(mapSize, mapSize);
+  public applyQuality(profile: GraphicsQualityProfile): void {
+    this.sunLight.castShadow = profile.shadowsEnabled;
+    if (this.sunLight.shadow.mapSize.x !== profile.shadowMapSize) {
+      this.sunLight.shadow.mapSize.set(profile.shadowMapSize, profile.shadowMapSize);
       if (this.sunLight.shadow.map) {
         this.sunLight.shadow.map.dispose();
         this.sunLight.shadow.map = null;

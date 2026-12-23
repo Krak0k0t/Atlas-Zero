@@ -1,11 +1,84 @@
 import type { EventBus } from '../core/EventBus';
-import type { CameraMode, GameSettings, QualityLevel, TimeOfDayPreset } from '../core/types';
+import type {
+  CameraMode,
+  GameSettings,
+  GraphicsQualityProfile,
+  QualityLevel,
+  TimeOfDayPreset,
+} from '../core/types';
 
-const STORAGE_KEY = 'atlas_zero_settings_v1';
+const STORAGE_KEY = 'atlas_zero_settings_v2';
+
+export const QUALITY_PROFILES: Record<QualityLevel, GraphicsQualityProfile> = {
+  low: {
+    label: 'Низкое',
+    maxDpr: 1.0,
+    shadowsEnabled: false,
+    shadowMapSize: 512,
+    anisotropy: 1,
+    postProcessing: false,
+    bloomStrength: 0,
+    bloomRadius: 0,
+    bloomThreshold: 1.0,
+    mistEnabled: false,
+    mistScale: 0,
+    cloudsEnabled: true,
+    motesEnabled: false,
+    oceanDetailLevel: 1,
+  },
+  medium: {
+    label: 'Среднее',
+    maxDpr: 1.35,
+    shadowsEnabled: true,
+    shadowMapSize: 1024,
+    anisotropy: 4,
+    postProcessing: false,
+    bloomStrength: 0,
+    bloomRadius: 0,
+    bloomThreshold: 1.0,
+    mistEnabled: true,
+    mistScale: 0.7,
+    cloudsEnabled: true,
+    motesEnabled: false,
+    oceanDetailLevel: 2,
+  },
+  high: {
+    label: 'Высокое',
+    maxDpr: 1.75,
+    shadowsEnabled: true,
+    shadowMapSize: 2048,
+    anisotropy: 8,
+    postProcessing: false, // Default keeps performance crisp without expensive passes
+    bloomStrength: 0,
+    bloomRadius: 0,
+    bloomThreshold: 1.0,
+    mistEnabled: true,
+    mistScale: 1.0,
+    cloudsEnabled: true,
+    motesEnabled: true,
+    oceanDetailLevel: 3,
+  },
+  ultra: {
+    label: 'Ультра',
+    maxDpr: 2.0,
+    shadowsEnabled: true,
+    shadowMapSize: 4096,
+    anisotropy: 16,
+    postProcessing: true, // Enables EffectComposer + restrained cinematic UnrealBloomPass
+    bloomStrength: 0.22,
+    bloomRadius: 0.55,
+    bloomThreshold: 0.9,
+    mistEnabled: true,
+    mistScale: 1.15,
+    cloudsEnabled: true,
+    motesEnabled: true,
+    oceanDetailLevel: 4,
+  },
+};
 
 export const DEFAULT_SETTINGS: GameSettings = {
   quality: 'high',
-  fov: 65,
+  fov: 62,
   mouseSensitivity: 1.0,
   invertY: false,
   cameraMode: 'third_person',
@@ -16,8 +89,8 @@ export const DEFAULT_SETTINGS: GameSettings = {
   showPerformance: false,
 };
 
-const VALID_QUALITIES: readonly QualityLevel[] = ['low', 'medium', 'high'];
-const VALID_CAMERA_MODES: readonly CameraMode[] = ['third_person', 'first_person'];
+const VALID_QUALITIES: readonly QualityLevel[] = ['low', 'medium', 'high', 'ultra'];
+const VALID_CAMERA_MODES: readonly CameraMode[] = ['third_person', 'first_person', 'hero_closeup'];
 const VALID_TIMES: readonly TimeOfDayPreset[] = ['golden_dusk', 'misty_dawn', 'eydor_noon'];
 
 export class SettingsManager {
@@ -31,6 +104,10 @@ export class SettingsManager {
 
   public get(): GameSettings {
     return { ...this.settings };
+  }
+
+  public getQualityProfile(): GraphicsQualityProfile {
+    return QUALITY_PROFILES[this.settings.quality];
   }
 
   public update<K extends keyof GameSettings>(key: K, value: GameSettings[K]): void {
@@ -65,7 +142,7 @@ export class SettingsManager {
           : DEFAULT_SETTINGS.quality,
         fov:
           typeof parsed.fov === 'number' && Number.isFinite(parsed.fov)
-            ? Math.min(95, Math.max(50, parsed.fov))
+            ? Math.min(95, Math.max(48, parsed.fov))
             : DEFAULT_SETTINGS.fov,
         mouseSensitivity:
           typeof parsed.mouseSensitivity === 'number' && Number.isFinite(parsed.mouseSensitivity)
@@ -102,7 +179,7 @@ export class SettingsManager {
     try {
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(this.settings));
     } catch {
-      // Sandboxed iframe or private storage mode — silently continue in memory
+      // Sandboxed iframe or private storage mode — continue cleanly in memory
     }
   }
 }

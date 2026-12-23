@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { ResourceManager } from '../core/ResourceManager';
-import type { QualityLevel } from '../core/types';
+import type { GraphicsQualityProfile } from '../core/types';
 import type { AtmospherePalette } from './LightingSystem';
 import type { ProceduralTexturePack } from './ProceduralTextures';
 
@@ -89,6 +89,9 @@ export class EnvironmentBuilder {
   private mistGroup: THREE.Group;
   private cloudGroup: THREE.Group;
   private birdsGroup: THREE.Group;
+  private weatherWindScale = 1.0;
+  private weatherMistScale = 1.0;
+  private qualityMistScale = 1.0;
 
   constructor(
     resources: ResourceManager,
@@ -180,17 +183,39 @@ export class EnvironmentBuilder {
     }
   }
 
-  public applyQuality(quality: QualityLevel): void {
-    this.mistGroup.visible = quality !== 'low';
+  public applyQuality(profile: GraphicsQualityProfile): void {
+    this.mistGroup.visible = profile.mistEnabled;
+    this.cloudGroup.visible = profile.cloudsEnabled;
     this.birdsGroup.visible = true;
     if (this.deckMotes) {
-      this.deckMotes.visible = quality === 'high';
+      this.deckMotes.visible = profile.motesEnabled;
     }
-    // Scale mist opacity subtly for clean performance
-    const mistScale = quality === 'high' ? 1.0 : 0.72;
+    this.qualityMistScale = profile.mistScale;
+    this.oceanUniforms.uDetailLevel!.value = profile.oceanDetailLevel;
+    this.refreshMistOpacity();
+  }
+
+  public setWeatherMultipliers(windScale: number, mistScale: number): void {
+    this.weatherWindScale = THREE.MathUtils.clamp(windScale, 0.25, 2.5);
+    this.weatherMistScale = THREE.MathUtils.clamp(mistScale, 0.2, 2.2);
+    this.oceanUniforms.uWaveScale!.value = THREE.MathUtils.lerp(0.65, 1.45, (this.weatherWindScale - 0.25) / 2.25);
+    this.refreshMistOpacity();
+  }
+
+  private refreshMistOpacity(): void {
+    const scale = this.qualityMistScale * this.weatherMistScale;
     for (const mat of this.mistMaterials) {
-      mat.opacity = (mat.userData.baseOpacity as number) * mistScale;
+      mat.opacity = Math.min(0.65, (mat.userData.baseOpacity as number) * scale);
     }
+  }
+
+  public dispose(resources: ResourceManager): void {
+    resources.disposeObject3D(this.root);
+    this.mistSprites.length = 0;
+    this.cloudSprites.length = 0;
+    this.birds.length = 0;
+    this.mistMaterials.length = 0;
+    this.cloudMaterials.length = 0;
   }
 
   public update(elapsed: number, dt: number, cameraPos: THREE.Vector3): void {
@@ -255,6 +280,8 @@ export class EnvironmentBuilder {
   private createOcean(palette: AtmospherePalette): Record<string, THREE.IUniform> {
     const uniforms: Record<string, THREE.IUniform> = {
       uTime: { value: 0 },
+      uDetailLevel: { value: 3 },
+      uWaveScale: { value: 1.0 },
       uSunDirection: { value: palette.sunDirection.clone() },
       uSunColor: { value: palette.sunColor.clone() },
       uFogColor: { value: palette.fogColor.clone() },
@@ -267,6 +294,7 @@ export class EnvironmentBuilder {
 
     const vertexShader = /* glsl */ `
       uniform float uTime;
+      uniform float uWaveScale;
       varying vec3 vWorldPos;
       varying float vWaveHeight;
 
@@ -280,7 +308,7 @@ export class EnvironmentBuilder {
 
         // Distance fade on vertex displacement to keep horizon crisp and artifact-free
         float dist = length(p);
-        float swellScale = smoothstep(950.0, 60.0, dist);
+        float swellScale = smoothstep(950.0, 60.0, dist) * uWaveScale;
 
         float h = 0.0;
         h += wave(p, normalize(vec2(0.85, 0.52)), 0.085, 1.05, 0.34);
@@ -298,6 +326,7 @@ export class EnvironmentBuilder {
 
     const fragmentShader = /* glsl */ `
       uniform float uTime;
+      uniform float uDetailLevel;
       uniform vec3 uSunDirection;
       uniform vec3 uSunColor;
       uniform vec3 uFogColor;
@@ -331,8 +360,15 @@ export class EnvironmentBuilder {
         float h = 0.0;
         h += noise(p * 0.18 + vec2(t * 0.26, t * 0.19)) * 0.48;
         h += noise(p * 0.44 + vec2(-t * 0.34, t * 0.29)) * 0.26;
-        h += noise(p * 1.15 + vec2(t * 0.58, -t * 0.46)) * 0.13;
-        h += noise(p * 2.65 + vec2(-t * 0.85, -t * 0.72)) * 0.055;
+        if (uDetailLevel > 1.5) {
+          h += noise(p * 1.15 + vec2(t * 0.58, -t * 0.46)) * 0.13;
+        }
+        if (uDetailLevel > 2.5) {
+          h += noise(p * 2.65 + vec2(-t * 0.85, -t * 0.72)) * 0.055;
+        }
+        if (uDetailLevel > 3.5) {
+          h += noise(p * 5.2 + vec2(t * 1.15, t * 0.92)) * 0.025;
+        }
         return h;
       }
 

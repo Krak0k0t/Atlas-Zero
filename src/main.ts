@@ -1,6 +1,8 @@
 import './styles/main.css';
 import { GameEngine } from './core/GameEngine';
 
+let activeEngine: GameEngine | null = null;
+
 function checkWebGLSupport(): boolean {
   try {
     const probe = document.createElement('canvas');
@@ -20,7 +22,16 @@ function showFatalError(message: string): void {
   fatal?.classList.remove('hidden');
 }
 
-function bootstrap(): void {
+function destroyActiveEngine(): void {
+  if (!activeEngine) return;
+  activeEngine.dispose();
+  activeEngine = null;
+}
+
+async function bootstrap(): Promise<void> {
+  // Prevent accidental double instantiation of the WebGL engine
+  if (activeEngine) return;
+
   const canvas = document.getElementById('game-canvas') as HTMLCanvasElement | null;
   const uiRoot = document.getElementById('ui-root');
   const loadingScreen = document.getElementById('loading-screen');
@@ -44,10 +55,14 @@ function bootstrap(): void {
       if (loadingBarFill) loadingBarFill.style.width = `${percent}%`;
       if (loadingStatus) loadingStatus.textContent = label;
     });
+    activeEngine = engine;
+
+    await engine.init();
+    if (activeEngine !== engine) return;
 
     engine.start();
 
-    // Smoothly dissolve the loading curtain after first frame paints
+    // Smoothly dissolve the loading curtain after first frames paint
     requestAnimationFrame(() => {
       requestAnimationFrame(() => {
         loadingScreen?.classList.add('fade-out');
@@ -55,16 +70,24 @@ function bootstrap(): void {
       });
     });
 
-    window.addEventListener('beforeunload', () => engine.dispose());
+    window.addEventListener('beforeunload', destroyActiveEngine, { once: true });
+    window.addEventListener('pagehide', destroyActiveEngine, { once: true });
   } catch (err) {
+    destroyActiveEngine();
     const message = err instanceof Error ? err.message : String(err);
     console.error('[ATLAS ZERO] Initialization error:', err);
     showFatalError(`Ошибка инициализации 3D-движка: ${message}`);
   }
 }
 
+if (import.meta.hot) {
+  import.meta.hot.dispose(() => {
+    destroyActiveEngine();
+  });
+}
+
 if (document.readyState === 'loading') {
-  document.addEventListener('DOMContentLoaded', bootstrap);
+  document.addEventListener('DOMContentLoaded', bootstrap, { once: true });
 } else {
   bootstrap();
 }

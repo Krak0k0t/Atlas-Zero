@@ -35,6 +35,7 @@ export class InputManager {
   private onTogglePause?: () => void;
   private onToggleJournal?: () => void;
   private onToggleCameraMode?: () => void;
+  private onToggleHeroCloseup?: () => void;
   private onToggleControls?: () => void;
   private onUserGesture?: () => void;
 
@@ -65,12 +66,14 @@ export class InputManager {
     onTogglePause: () => void;
     onToggleJournal: () => void;
     onToggleCameraMode: () => void;
+    onToggleHeroCloseup: () => void;
     onToggleControls: () => void;
     onUserGesture: () => void;
   }): void {
     this.onTogglePause = handlers.onTogglePause;
     this.onToggleJournal = handlers.onToggleJournal;
     this.onToggleCameraMode = handlers.onToggleCameraMode;
+    this.onToggleHeroCloseup = handlers.onToggleHeroCloseup;
     this.onToggleControls = handlers.onToggleControls;
     this.onUserGesture = handlers.onUserGesture;
   }
@@ -179,6 +182,11 @@ export class InputManager {
 
     if (e.code === 'KeyV' && !e.repeat) {
       this.onToggleCameraMode?.();
+      return;
+    }
+
+    if (e.code === 'KeyC' && !e.repeat) {
+      this.onToggleHeroCloseup?.();
       return;
     }
 

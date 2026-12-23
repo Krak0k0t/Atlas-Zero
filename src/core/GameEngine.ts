@@ -4,15 +4,21 @@ import { registerMeridianInteractables } from '../interaction/meridianInteractab
 import { CameraController } from '../player/CameraController';
 import { CharacterController } from '../player/CharacterController';
 import { InputManager } from '../player/InputManager';
-import { ProceduralExpeditionHero } from '../player/PlayerCharacter';
+import {
+  GltfHumanHero,
+  ProceduralFallbackHero,
+  type ICharacterModel,
+} from '../player/PlayerCharacter';
+import { GraphicsPipeline } from '../scene/GraphicsPipeline';
 import { WorldScene } from '../scene/WorldScene';
-import { SettingsManager } from '../settings/SettingsManager';
+import { QUALITY_PROFILES, SettingsManager } from '../settings/SettingsManager';
+import { EngineExtensionRegistry } from '../systems/EngineExtensionRegistry';
 import { JournalSystem } from '../systems/JournalSystem';
 import { UIManager } from '../ui/UIManager';
 import { AudioManager } from './AudioManager';
 import { EventBus } from './EventBus';
 import { ResourceManager } from './ResourceManager';
-import type { QualityLevel } from './types';
+import type { CameraMode, QualityLevel } from './types';
 
 export interface EngineStartupProgress {
   percent: number;
@@ -28,24 +34,33 @@ export class GameEngine {
   private readonly audio: AudioManager;
   private readonly journal: JournalSystem;
   private readonly world: WorldScene;
+  private readonly extensions: EngineExtensionRegistry;
   private readonly input: InputManager;
-  private readonly character: CharacterController;
-  private readonly cameraController: CameraController;
-  private readonly interactions: InteractionSystem;
-  private readonly ui: UIManager;
+  private character!: CharacterController;
+  private cameraController!: CameraController;
+  private graphics!: GraphicsPipeline;
+  private interactions!: InteractionSystem;
+  private ui!: UIManager;
+  private readonly uiRoot: HTMLElement;
+  private readonly onProgress?: (p: EngineStartupProgress) => void;
+  private ready = false;
 
   private rafId: number | null = null;
   private lastTimestamp = 0;
   private elapsedSimTime = 0;
   private paused = false;
+  private tabHidden = false;
   private disposed = false;
 
   // Performance telemetry accumulators
   private fpsFrames = 0;
   private fpsAccum = 0;
   private readonly tmpPlayerWorld = new THREE.Vector3();
+  private readonly tmpGazeTarget = new THREE.Vector3();
+  private readonly idleInput = { forward: 0, right: 0, sprint: false, jumpPressed: false };
 
   private readonly onResizeBound: () => void;
+  private readonly onVisibilityBound: () => void;
   private readonly onContextLostBound: (e: Event) => void;
   private readonly onContextRestoredBound: () => void;
 
@@ -55,7 +70,9 @@ export class GameEngine {
     onProgress?: (p: EngineStartupProgress) => void
   ) {
     this.canvas = canvas;
-    onProgress?.({ percent: 18, label: 'Инициализация WebGL-рендера…' });
+    this.uiRoot = uiRoot;
+    this.onProgress = onProgress;
+    onProgress?.({ percent: 15, label: 'Инициализация WebGL-рендера…' });
 
     this.renderer = new THREE.WebGLRenderer({
       canvas: this.canvas,
@@ -65,7 +82,7 @@ export class GameEngine {
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 0.98;
+    this.renderer.toneMappingExposure = 0.76;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
@@ -74,19 +91,67 @@ export class GameEngine {
     this.settings = new SettingsManager(this.bus);
 
     const initialSettings = this.settings.get();
-    this.applyRendererQuality(initialSettings.quality);
-    this.renderer.setSize(window.innerWidth, window.innerHeight, false);
 
     this.audio = new AudioManager(this.bus, initialSettings.audioVolume);
     this.journal = new JournalSystem(this.bus);
 
-    onProgress?.({ percent: 46, label: 'Построение судна «Меридиан» и берегов Эйдора…' });
+    onProgress?.({ percent: 38, label: 'Построение судна «Меридиан» и берегов Эйдора…' });
     this.world = new WorldScene(this.renderer, this.resources, this.bus, initialSettings);
-
-    onProgress?.({ percent: 74, label: 'Настройка камеры, персонажа и систем взаимодействия…' });
+    this.extensions = new EngineExtensionRegistry(this.world);
     this.input = new InputManager(this.canvas, this.bus);
 
-    const heroModel = new ProceduralExpeditionHero();
+    this.onResizeBound = this.handleResize.bind(this);
+    this.onVisibilityBound = this.handleVisibilityChange.bind(this);
+    this.onContextLostBound = (e: Event) => {
+      e.preventDefault();
+      this.bus.emit('toast:show', {
+        title: 'Потерян контекст WebGL',
+        message: 'Ожидание восстановления графического ускорителя…',
+        kind: 'warning',
+      });
+    };
+    this.onContextRestoredBound = () => {
+      this.world.applyTimeOfDay(this.settings.get().timeOfDay);
+      this.graphics?.applyProfile(QUALITY_PROFILES[this.settings.get().quality]);
+    };
+  }
+
+  /**
+   * Loads the rigged human protagonist GLB + mocap animations asynchronously (with clean
+   * procedural fallback if loading fails) and wires Camera, GraphicsPipeline, and UI.
+   */
+  public async init(): Promise<void> {
+    if (this.ready || this.disposed) return;
+
+    const initialSettings = this.settings.get();
+    const initialProfile = QUALITY_PROFILES[initialSettings.quality];
+
+    this.onProgress?.({ percent: 62, label: 'Загрузка реалистичной 3D-модели героя и анимаций…' });
+    let heroModel: ICharacterModel;
+    try {
+      heroModel = await GltfHumanHero.loadLocal(
+        './models/protagonist.glb',
+        {
+          idle: './models/animations/idle.glb',
+          walk: './models/animations/walk.glb',
+          run: './models/animations/run.glb',
+          jump: './models/animations/jump.glb',
+        },
+        this.resources
+      );
+    } catch (err) {
+      this.resources.recordError(
+        'protagonist_glb',
+        `GLB load failed, using procedural fallback: ${err instanceof Error ? err.message : String(err)}`
+      );
+      heroModel = new ProceduralFallbackHero();
+    }
+
+    if (this.disposed) {
+      heroModel.dispose();
+      return;
+    }
+
     this.character = new CharacterController(heroModel, this.world.ship, this.bus);
 
     const aspect = Math.max(0.1, window.innerWidth / Math.max(1, window.innerHeight));
@@ -98,6 +163,13 @@ export class GameEngine {
       initialSettings
     );
 
+    this.graphics = new GraphicsPipeline(
+      this.renderer,
+      this.world.scene,
+      this.cameraController.camera,
+      initialProfile
+    );
+
     this.interactions = new InteractionSystem(this.bus);
     registerMeridianInteractables(
       this.interactions,
@@ -107,8 +179,8 @@ export class GameEngine {
       this.bus
     );
 
-    onProgress?.({ percent: 90, label: 'Загрузка интерфейса экспедиции…' });
-    this.ui = new UIManager(uiRoot, this.bus, this.journal, this.settings, {
+    this.onProgress?.({ percent: 90, label: 'Загрузка интерфейса экспедиции…' });
+    this.ui = new UIManager(this.uiRoot, this.bus, this.journal, this.settings, {
       onOverlayStateChanged: (anyModalOpen) => {
         this.setPaused(anyModalOpen);
       },
@@ -126,6 +198,7 @@ export class GameEngine {
         this.ui.toggleJournal();
       },
       onToggleCameraMode: () => this.toggleCameraMode(),
+      onToggleHeroCloseup: () => this.toggleHeroCloseup(),
       onToggleControls: () => {
         const current = this.settings.get().showControls;
         this.settings.update('showControls', !current);
@@ -135,57 +208,53 @@ export class GameEngine {
 
     this.bus.on('settings:changed', ({ settings, changedKey }) => {
       if (!changedKey || changedKey === 'quality') {
-        this.applyRendererQuality(settings.quality);
+        this.graphics.applyProfile(QUALITY_PROFILES[settings.quality]);
       }
     });
 
-    this.onResizeBound = this.handleResize.bind(this);
-    this.onContextLostBound = (e: Event) => {
-      e.preventDefault();
-      this.bus.emit('toast:show', {
-        title: 'Потерян контекст WebGL',
-        message: 'Ожидание восстановления графического ускорителя…',
-        kind: 'warning',
-      });
-    };
-    this.onContextRestoredBound = () => {
-      this.world.applyTimeOfDay(this.settings.get().timeOfDay);
-    };
-
     window.addEventListener('resize', this.onResizeBound);
+    document.addEventListener('visibilitychange', this.onVisibilityBound);
     this.canvas.addEventListener('webglcontextlost', this.onContextLostBound);
     this.canvas.addEventListener('webglcontextrestored', this.onContextRestoredBound);
 
-    // Expose clean diagnostic handle on window for verification & future dev tools
     (window as unknown as { __ATLAS_ZERO__?: unknown }).__ATLAS_ZERO__ = {
-      version: '0.1.0',
+      version: '0.2.0',
       getState: () => ({
         paused: this.paused,
+        disposed: this.disposed,
         settings: this.settings.get(),
-        cameraMode: this.settings.get().cameraMode,
+        cameraMode: this.cameraController.getMode(),
         spyglassActive: this.cameraController.isSpyglassActive(),
+        postProcessingActive: this.graphics.isPostProcessingActive(),
+        activeRegionId: this.extensions.getActiveRegionId(),
         objectives: this.journal.getProgressStats(),
         unlockedEntries: this.journal.getUnlockedEntries().length,
         resourceErrors: this.resources.getErrors().length,
         drawCalls: this.renderer.info.render.calls,
         triangles: this.renderer.info.render.triangles,
+        gpuGeometries: this.renderer.info.memory.geometries,
+        gpuTextures: this.renderer.info.memory.textures,
       }),
       openJournal: () => this.ui.openJournal(),
       openSettings: () => this.ui.openSettings(),
       openPause: () => this.ui.openPause(),
       closeModals: () => this.ui.closeAllModals(),
+      setQuality: (q: QualityLevel) => this.settings.update('quality', q),
       setTimeOfDay: (preset: 'golden_dusk' | 'misty_dawn' | 'eydor_noon') =>
         this.settings.update('timeOfDay', preset),
+      setCameraMode: (mode: CameraMode) => this.settings.update('cameraMode', mode),
+      setPortraitFraming: (distance: number, yawOffset?: number, pitch?: number) =>
+        this.cameraController.setPortraitFraming(distance, yawOffset, pitch),
       setSpyglass: (active: boolean) => this.cameraController.setSpyglassActive(active),
       toggleCameraMode: () => this.toggleCameraMode(),
     };
 
-    onProgress?.({ percent: 100, label: 'Добро пожаловать в Эйдор' });
+    this.ready = true;
+    this.onProgress?.({ percent: 100, label: 'Добро пожаловать в Эйдор' });
   }
 
   public start(): void {
-    if (this.rafId !== null || this.disposed) return;
-    // Perform one immediate simulation + render pass so frame 0 is crystal clear
+    if (!this.ready || this.rafId !== null || this.disposed) return;
     this.step(0.016);
     this.lastTimestamp = performance.now();
     this.rafId = requestAnimationFrame(this.loop);
@@ -193,9 +262,13 @@ export class GameEngine {
 
   private readonly loop = (timestamp: number): void => {
     if (this.disposed) return;
+    if (this.tabHidden) {
+      this.rafId = null;
+      return;
+    }
+
     const rawDt = (timestamp - this.lastTimestamp) / 1000;
     this.lastTimestamp = timestamp;
-    // Clamp dt so tab-switching never causes physics explosions
     const dt = Math.min(0.05, Math.max(0.001, rawDt));
 
     this.step(dt);
@@ -210,23 +283,35 @@ export class GameEngine {
       const zoom = this.input.consumeZoomDelta();
       this.cameraController.applyLookInput(dx, dy, zoom);
 
-      if (this.cameraController.isSpyglassActive()) {
+      const mode = this.cameraController.getMode();
+      const isSpyglass = this.cameraController.isSpyglassActive();
+
+      if (isSpyglass) {
         if (this.input.consumeInteractPressed()) {
           this.cameraController.setSpyglassActive(false);
         }
-        // Keep ship & ocean breathing gently while looking through the spyglass
-        this.character.update(
-          { forward: 0, right: 0, sprint: false, jumpPressed: false },
-          this.cameraController.getYaw(),
-          this.elapsedSimTime,
-          dt
-        );
+        this.character.setGazeTarget(null);
+        this.character.update(this.idleInput, this.cameraController.getYaw(), this.elapsedSimTime, dt);
       } else {
         const moveInput = this.input.readMovement();
+        // In hero_closeup portrait mode, orient WASD naturally if the player walks to admire gait
         this.character.update(moveInput, this.cameraController.getYaw(), this.elapsedSimTime, dt);
 
         this.character.getWorldPosition(this.tmpPlayerWorld);
         this.interactions.update(this.tmpPlayerWorld, this.cameraController.camera);
+
+        // Drive realistic protagonist gaze: gently look at camera in Portrait mode or focused interactable
+        if (mode === 'hero_closeup') {
+          this.character.setGazeTarget(this.cameraController.camera.position);
+        } else {
+          const focused = this.interactions.getActiveTarget();
+          if (focused) {
+            focused.getWorldPosition(this.tmpGazeTarget);
+            this.character.setGazeTarget(this.tmpGazeTarget);
+          } else {
+            this.character.setGazeTarget(null);
+          }
+        }
 
         if (this.input.consumeInteractPressed()) {
           this.interactions.triggerActive();
@@ -234,13 +319,14 @@ export class GameEngine {
       }
 
       this.world.update(this.elapsedSimTime, dt, this.cameraController.camera.position);
+      this.extensions.updateNpcs(this.elapsedSimTime, dt);
       this.cameraController.update(dt);
       this.ui.updateCompass(this.cameraController.getCompassDegrees());
     }
 
-    this.renderer.render(this.world.scene, this.cameraController.camera);
+    this.graphics.render();
 
-    // Performance telemetry sampling
+    // Performance & GPU memory telemetry sampling
     this.fpsFrames += 1;
     this.fpsAccum += dt;
     if (this.fpsAccum >= 0.5) {
@@ -251,6 +337,8 @@ export class GameEngine {
         frameMs,
         drawCalls: this.renderer.info.render.calls,
         triangles: this.renderer.info.render.triangles,
+        geometries: this.renderer.info.memory.geometries,
+        textures: this.renderer.info.memory.textures,
       });
       this.fpsFrames = 0;
       this.fpsAccum = 0;
@@ -269,7 +357,7 @@ export class GameEngine {
 
   private toggleCameraMode(): void {
     const current = this.settings.get().cameraMode;
-    const next = current === 'third_person' ? 'first_person' : 'third_person';
+    const next: CameraMode = current === 'first_person' ? 'third_person' : 'first_person';
     this.settings.update('cameraMode', next);
     this.bus.emit('toast:show', {
       title: 'Режим камеры',
@@ -278,8 +366,28 @@ export class GameEngine {
     });
   }
 
+  private toggleHeroCloseup(): void {
+    if (this.cameraController.isSpyglassActive()) {
+      this.cameraController.setSpyglassActive(false);
+    }
+    const current = this.settings.get().cameraMode;
+    const next: CameraMode = current === 'hero_closeup' ? 'third_person' : 'hero_closeup';
+    this.settings.update('cameraMode', next);
+    this.bus.emit('toast:show', {
+      title: 'Камера осмотра',
+      message:
+        next === 'hero_closeup'
+          ? 'Портретный осмотр героя (мышь — вращение, колесо — зум)'
+          : 'Возврат к камере от 3-го лица',
+      kind: 'info',
+    });
+  }
+
   private resetPlayerAndView(): void {
     this.cameraController.setSpyglassActive(false);
+    if (this.settings.get().cameraMode === 'hero_closeup') {
+      this.settings.update('cameraMode', 'third_person');
+    }
     this.character.resetPosition();
     this.cameraController.resetView();
     this.bus.emit('toast:show', {
@@ -289,32 +397,41 @@ export class GameEngine {
     });
   }
 
-  private applyRendererQuality(quality: QualityLevel): void {
-    const maxDpr = quality === 'high' ? 2 : quality === 'medium' ? 1.5 : 1;
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxDpr));
-    this.renderer.shadowMap.enabled = quality !== 'low';
-  }
-
   private handleResize(): void {
+    if (this.disposed) return;
     const w = Math.max(1, window.innerWidth);
     const h = Math.max(1, window.innerHeight);
-    this.renderer.setSize(w, h, false);
     this.cameraController.setAspect(w / h);
+    this.graphics.resize(w, h);
+  }
+
+  private handleVisibilityChange(): void {
+    if (this.disposed) return;
+    this.tabHidden = document.hidden;
+    if (!this.tabHidden && this.rafId === null) {
+      this.lastTimestamp = performance.now();
+      this.rafId = requestAnimationFrame(this.loop);
+    }
   }
 
   public dispose(): void {
+    if (this.disposed) return;
     this.disposed = true;
     if (this.rafId !== null) {
       cancelAnimationFrame(this.rafId);
       this.rafId = null;
     }
     window.removeEventListener('resize', this.onResizeBound);
+    document.removeEventListener('visibilitychange', this.onVisibilityBound);
     this.canvas.removeEventListener('webglcontextlost', this.onContextLostBound);
     this.canvas.removeEventListener('webglcontextrestored', this.onContextRestoredBound);
+
     this.input.dispose();
-    this.cameraController.dispose();
-    this.character.model.dispose();
-    this.ui.dispose();
+    this.cameraController?.dispose();
+    this.character?.model.dispose();
+    this.extensions.dispose();
+    this.graphics?.dispose();
+    this.ui?.dispose();
     this.audio.dispose();
     this.world.dispose();
     this.resources.disposeAll();

@@ -436,6 +436,16 @@ export class MeridianShip {
     }
   }
 
+  public dispose(resources: ResourceManager): void {
+    resources.disposeObject3D(this.root);
+    this.sails.length = 0;
+    this.lanterns.length = 0;
+    this.lanternMeshes.length = 0;
+    this.lanternPivots.length = 0;
+    this.cameraColliders.length = 0;
+    this.highlightRings.clear();
+  }
+
   private buildLoftedHull(
     darkOakMat: THREE.Material,
     trimOakMat: THREE.Material,
@@ -511,6 +521,7 @@ export class MeridianShip {
     transom.castShadow = true;
     transom.receiveShadow = true;
     this.root.add(transom);
+    this.cameraColliders.push(transom);
 
     // Gilded brass trim moldings wrapping the exterior sheer strake
     for (const side of [-1, 1]) {
@@ -959,6 +970,7 @@ export class MeridianShip {
     mast.castShadow = true;
     mast.receiveShadow = true;
     this.root.add(mast);
+    this.cameraColliders.push(mast);
 
     // Iron hoop bands around the mast
     for (let h = 1.6; h < height - 1.5; h += 2.6) {

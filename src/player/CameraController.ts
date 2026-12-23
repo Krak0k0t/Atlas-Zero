@@ -6,8 +6,10 @@ import type { CharacterController } from './CharacterController';
 
 const MIN_PITCH = -0.58;
 const MAX_PITCH = 0.92;
-const MIN_DISTANCE = 2.4;
+const MIN_DISTANCE = 1.35;
 const MAX_DISTANCE = 6.6;
+const PORTRAIT_MIN_DIST = 0.52;
+const PORTRAIT_MAX_DIST = 2.45;
 
 export class CameraController {
   public readonly camera: THREE.PerspectiveCamera;
@@ -29,15 +31,26 @@ export class CameraController {
   private targetDistance = 3.25;
   private currentDistance = 3.25;
 
+  // Hero Portrait / Close-Up inspection orbit state (C key)
+  private portraitYawOffset = 0.24; // Flattering 3/4 Rembrandt light angle facing hero's face
+  private portraitPitch = 0.04;
+  private portraitTargetDist = 0.78;
+  private portraitCurrentDist = 0.78;
+
   private spyglassActive = false;
-  private spyglassYaw = -0.22; // Aimed at the ancient coastal city & aqueduct across the bay
+  private spyglassYaw = -0.22;
   private spyglassPitch = 0.08;
 
+  // Pre-allocated scratch vectors (ZERO per-frame heap allocations in update loop)
   private readonly smoothedTarget = new THREE.Vector3();
   private readonly desiredCameraPos = new THREE.Vector3();
   private readonly smoothedCameraPos = new THREE.Vector3();
   private readonly shipLocalProbe = new THREE.Vector3();
-  private readonly tmpVec = new THREE.Vector3();
+  private readonly tmpEyeWorld = new THREE.Vector3();
+  private readonly tmpFaceWorld = new THREE.Vector3();
+  private readonly tmpPivotWorld = new THREE.Vector3();
+  private readonly tmpLookDir = new THREE.Vector3();
+  private readonly tmpLookAt = new THREE.Vector3();
   private readonly raycaster = new THREE.Raycaster();
   private readonly rayDir = new THREE.Vector3();
   private initialized = false;
@@ -60,7 +73,7 @@ export class CameraController {
     this.sensitivity = settings.mouseSensitivity;
     this.invertY = settings.invertY;
 
-    this.camera = new THREE.PerspectiveCamera(this.baseFov, aspect, 0.12, 5200);
+    this.camera = new THREE.PerspectiveCamera(this.baseFov, aspect, 0.08, 5200);
     this.applyModeVisibility();
 
     this.unsubs.push(
@@ -70,10 +83,19 @@ export class CameraController {
         this.invertY = next.invertY;
         if (this.mode !== next.cameraMode) {
           this.mode = next.cameraMode;
+          if (this.mode === 'hero_closeup') {
+            this.portraitYawOffset = 0.24;
+            this.portraitPitch = 0.04;
+            this.portraitTargetDist = 0.78;
+          }
           this.applyModeVisibility();
         }
       })
     );
+  }
+
+  public getMode(): CameraMode {
+    return this.mode;
   }
 
   public getYaw(): number {
@@ -83,9 +105,7 @@ export class CameraController {
   /** Compass heading in degrees (0 = North/-Z, 90 = East/+X, 180 = South/+Z, 270 = West/-X) */
   public getCompassDegrees(): number {
     const yaw = this.spyglassActive ? this.spyglassYaw : this.currentYaw;
-    // yaw > 0 turns left (West), yaw < 0 turns right (East)
-    const deg = ((-THREE.MathUtils.radToDeg(yaw)) % 360 + 360) % 360;
-    return deg;
+    return (((-THREE.MathUtils.radToDeg(yaw)) % 360) + 360) % 360;
   }
 
   public isSpyglassActive(): boolean {
@@ -96,8 +116,8 @@ export class CameraController {
     if (this.spyglassActive === active) return;
     this.spyglassActive = active;
     if (active) {
-      this.spyglassYaw = -0.22; // Centered on Caldera & Grand Citadel across the bay
-      this.spyglassPitch = 0.06;
+      this.spyglassYaw = -0.22;
+      this.spyglassPitch = 0.08;
       this.character.model.setVisible(false);
     } else {
       this.applyModeVisibility();
@@ -108,6 +128,14 @@ export class CameraController {
     });
   }
 
+  /** Allows fine-tuning portrait distance/angle (e.g., macro face inspection vs full body) */
+  public setPortraitFraming(distance: number, yawOffset = 0.24, pitch = 0.04): void {
+    this.portraitTargetDist = THREE.MathUtils.clamp(distance, PORTRAIT_MIN_DIST, PORTRAIT_MAX_DIST);
+    this.portraitCurrentDist = this.portraitTargetDist;
+    this.portraitYawOffset = yawOffset;
+    this.portraitPitch = THREE.MathUtils.clamp(pitch, -0.45, 0.55);
+  }
+
   public resetView(): void {
     this.targetYaw = -0.06;
     this.targetPitch = 0.14;
@@ -115,6 +143,9 @@ export class CameraController {
     this.currentPitch = 0.14;
     this.targetDistance = 3.25;
     this.currentDistance = 3.25;
+    this.portraitYawOffset = 0.24;
+    this.portraitPitch = 0.04;
+    this.portraitTargetDist = 0.78;
     this.initialized = false;
   }
 
@@ -130,6 +161,23 @@ export class CameraController {
     if (this.spyglassActive) {
       this.spyglassYaw = THREE.MathUtils.clamp(this.spyglassYaw - dx * sens, -0.95, 0.95);
       this.spyglassPitch = THREE.MathUtils.clamp(this.spyglassPitch + dy * sens * ySign, -0.22, 0.38);
+      return;
+    }
+
+    if (this.mode === 'hero_closeup') {
+      this.portraitYawOffset -= dx * sens;
+      this.portraitPitch = THREE.MathUtils.clamp(
+        this.portraitPitch + dy * sens * ySign,
+        -0.42,
+        0.55
+      );
+      if (zoomDelta !== 0) {
+        this.portraitTargetDist = THREE.MathUtils.clamp(
+          this.portraitTargetDist + zoomDelta * 0.32,
+          PORTRAIT_MIN_DIST,
+          PORTRAIT_MAX_DIST
+        );
+      }
       return;
     }
 
@@ -153,24 +201,70 @@ export class CameraController {
     const smoothAngle = 1 - Math.exp(-16 * dt);
     const smoothPos = 1 - Math.exp(-12 * dt);
 
-    // Smooth FOV transition (normal <-> spyglass telephoto zoom)
-    const desiredFov = this.spyglassActive ? 21 : this.baseFov;
+    // Smooth cinema FOV transitions: normal gameplay <-> 38° portrait lens <-> 21° spyglass lens
+    const desiredFov = this.spyglassActive
+      ? 21
+      : this.mode === 'hero_closeup'
+      ? 38
+      : this.baseFov;
     if (Math.abs(this.camera.fov - desiredFov) > 0.05) {
       this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, desiredFov, 1 - Math.exp(-9 * dt));
       this.camera.updateProjectionMatrix();
     }
 
     if (this.spyglassActive) {
-      const lensWorld = this.ship.anchors.spyglassLensWorldPos.getWorldPosition(this.tmpVec);
-      this.smoothedCameraPos.lerp(lensWorld, smoothPos);
+      this.ship.anchors.spyglassLensWorldPos.getWorldPosition(this.tmpEyeWorld);
+      this.smoothedCameraPos.lerp(this.tmpEyeWorld, smoothPos);
       this.camera.position.copy(this.smoothedCameraPos);
 
-      const lookDir = new THREE.Vector3(
+      this.tmpLookDir.set(
         -Math.sin(this.spyglassYaw) * Math.cos(this.spyglassPitch),
         Math.sin(this.spyglassPitch),
         -Math.cos(this.spyglassYaw) * Math.cos(this.spyglassPitch)
       );
-      this.camera.lookAt(lensWorld.clone().add(lookDir.multiplyScalar(120)));
+      this.tmpLookAt.copy(this.tmpEyeWorld).addScaledVector(this.tmpLookDir, 120);
+      this.camera.lookAt(this.tmpLookAt);
+      return;
+    }
+
+    if (this.mode === 'hero_closeup') {
+      // Portrait / Hero Inspection orbit right in front of the protagonist's sculpted face
+      this.portraitCurrentDist = THREE.MathUtils.lerp(
+        this.portraitCurrentDist,
+        this.portraitTargetDist,
+        smoothAngle
+      );
+      this.character.getFaceWorldPosition(this.tmpFaceWorld);
+      // Lower focus target subtly when zoomed out to full body (>1.4m)
+      const bodyDrop = THREE.MathUtils.smoothstep(this.portraitCurrentDist, 1.15, 2.35) * 0.42;
+      this.tmpPivotWorld.set(
+        this.tmpFaceWorld.x,
+        this.tmpFaceWorld.y - 0.02 - bodyDrop,
+        this.tmpFaceWorld.z
+      );
+
+      // Character faces heading (-sin(h), -cos(h)); camera stands in FRONT of his face + user orbit offset
+      const frontAngle = this.character.getHeading() + this.portraitYawOffset;
+      const horiz = Math.cos(this.portraitPitch) * this.portraitCurrentDist;
+      const vert = Math.sin(this.portraitPitch) * this.portraitCurrentDist;
+
+      this.desiredCameraPos.set(
+        this.tmpPivotWorld.x - Math.sin(frontAngle) * horiz,
+        this.tmpPivotWorld.y + vert,
+        this.tmpPivotWorld.z - Math.cos(frontAngle) * horiz
+      );
+
+      this.enforceSurfaceClearance(this.desiredCameraPos);
+      if (!this.initialized) {
+        this.smoothedTarget.copy(this.tmpPivotWorld);
+        this.smoothedCameraPos.copy(this.desiredCameraPos);
+        this.initialized = true;
+      } else {
+        this.smoothedTarget.lerp(this.tmpPivotWorld, smoothPos);
+        this.smoothedCameraPos.lerp(this.desiredCameraPos, smoothPos);
+      }
+      this.camera.position.copy(this.smoothedCameraPos);
+      this.camera.lookAt(this.smoothedTarget);
       return;
     }
 
@@ -178,36 +272,37 @@ export class CameraController {
     this.currentPitch = THREE.MathUtils.lerp(this.currentPitch, this.targetPitch, smoothAngle);
     this.currentDistance = THREE.MathUtils.lerp(this.currentDistance, this.targetDistance, smoothAngle);
 
-    const eyeWorld = this.character.getEyeWorldPosition(this.tmpVec);
+    this.character.getEyeWorldPosition(this.tmpEyeWorld);
 
     if (this.mode === 'first_person') {
       if (!this.initialized) {
-        this.smoothedCameraPos.copy(eyeWorld);
+        this.smoothedCameraPos.copy(this.tmpEyeWorld);
         this.initialized = true;
       } else {
-        this.smoothedCameraPos.lerp(eyeWorld, 1 - Math.exp(-22 * dt));
+        this.smoothedCameraPos.lerp(this.tmpEyeWorld, 1 - Math.exp(-22 * dt));
       }
       this.enforceSurfaceClearance(this.smoothedCameraPos);
       this.camera.position.copy(this.smoothedCameraPos);
 
-      const lookDir = new THREE.Vector3(
+      this.tmpLookDir.set(
         -Math.sin(this.currentYaw) * Math.cos(this.currentPitch),
         -Math.sin(this.currentPitch),
         -Math.cos(this.currentYaw) * Math.cos(this.currentPitch)
       );
-      this.camera.lookAt(this.smoothedCameraPos.clone().add(lookDir.multiplyScalar(30)));
+      this.tmpLookAt.copy(this.smoothedCameraPos).addScaledVector(this.tmpLookDir, 30);
+      this.camera.lookAt(this.tmpLookAt);
       return;
     }
 
     // Third-person cinematic adventure RPG over-the-shoulder orbit camera
     const rightX = Math.cos(this.currentYaw);
     const rightZ = -Math.sin(this.currentYaw);
-    const shoulderOffset = 0.36;
+    const shoulderOffset = THREE.MathUtils.lerp(0.18, 0.36, THREE.MathUtils.smoothstep(this.currentDistance, 1.5, 3.2));
 
-    const pivotWorld = new THREE.Vector3(
-      eyeWorld.x + rightX * shoulderOffset,
-      eyeWorld.y + 0.08,
-      eyeWorld.z + rightZ * shoulderOffset
+    this.tmpPivotWorld.set(
+      this.tmpEyeWorld.x + rightX * shoulderOffset,
+      this.tmpEyeWorld.y + 0.04,
+      this.tmpEyeWorld.z + rightZ * shoulderOffset
     );
 
     const horizDist = Math.cos(this.currentPitch) * this.currentDistance;
@@ -215,23 +310,23 @@ export class CameraController {
 
     // Camera sits behind the player along (+sin(yaw), +cos(yaw)) so yaw=0 looks forward toward -Z
     this.desiredCameraPos.set(
-      pivotWorld.x + Math.sin(this.currentYaw) * horizDist,
-      pivotWorld.y + vertDist,
-      pivotWorld.z + Math.cos(this.currentYaw) * horizDist
+      this.tmpPivotWorld.x + Math.sin(this.currentYaw) * horizDist,
+      this.tmpPivotWorld.y + vertDist,
+      this.tmpPivotWorld.z + Math.cos(this.currentYaw) * horizDist
     );
 
-    // Pull camera smoothly inward if hull, cabin bulkhead, or quarterdeck railing lies between pivot and camera
-    this.resolveCameraOcclusion(pivotWorld, this.desiredCameraPos);
+    // Pull camera smoothly inward if hull, cabin bulkhead, masts, or railing lies between pivot and camera
+    this.resolveCameraOcclusion(this.tmpPivotWorld, this.desiredCameraPos);
 
     // Enforce deck, hull & ocean anti-clipping before damping
     this.enforceSurfaceClearance(this.desiredCameraPos);
 
     if (!this.initialized) {
-      this.smoothedTarget.copy(pivotWorld);
+      this.smoothedTarget.copy(this.tmpPivotWorld);
       this.smoothedCameraPos.copy(this.desiredCameraPos);
       this.initialized = true;
     } else {
-      this.smoothedTarget.lerp(pivotWorld, smoothPos);
+      this.smoothedTarget.lerp(this.tmpPivotWorld, smoothPos);
       this.smoothedCameraPos.lerp(this.desiredCameraPos, smoothPos);
     }
 
@@ -253,7 +348,7 @@ export class CameraController {
     const hits = this.raycaster.intersectObjects(this.ship.cameraColliders, false);
     const nearest = hits[0];
     if (nearest && nearest.distance < maxDist) {
-      const safeDist = Math.max(0.95, nearest.distance - 0.35);
+      const safeDist = Math.max(0.85, nearest.distance - 0.35);
       desiredPos.copy(pivot).addScaledVector(this.rayDir, safeDist);
     }
   }
@@ -263,12 +358,10 @@ export class CameraController {
    * the Meridian's planked deck / quarterdeck / forecastle surfaces.
    */
   private enforceSurfaceClearance(worldPos: THREE.Vector3): void {
-    // 1. Absolute ocean surface floor clearance
     if (worldPos.y < 1.15) {
       worldPos.y = 1.15;
     }
 
-    // 2. Transform into Meridian ship-local coordinates and clamp above deck planking
     this.shipLocalProbe.copy(worldPos);
     this.ship.root.worldToLocal(this.shipLocalProbe);
 
@@ -282,7 +375,7 @@ export class CameraController {
         THREE.MathUtils.clamp(this.shipLocalProbe.x, -3.2, 3.2),
         THREE.MathUtils.clamp(this.shipLocalProbe.z, -11.5, 9.8)
       );
-      const minShipY = deckSample.height + 0.42;
+      const minShipY = deckSample.height + 0.38;
       if (this.shipLocalProbe.y < minShipY) {
         this.shipLocalProbe.y = minShipY;
         this.ship.root.localToWorld(this.shipLocalProbe);
@@ -292,7 +385,8 @@ export class CameraController {
   }
 
   private applyModeVisibility(): void {
-    this.character.model.setVisible(this.mode === 'third_person' && !this.spyglassActive);
+    const showHero = this.mode !== 'first_person' && !this.spyglassActive;
+    this.character.model.setVisible(showHero);
   }
 
   public dispose(): void {

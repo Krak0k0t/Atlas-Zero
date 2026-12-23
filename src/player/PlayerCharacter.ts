@@ -1,270 +1,572 @@
 import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import type { ResourceManager } from '../core/ResourceManager';
+import { buildRealisticHumanHero, type HumanRigJoints } from './HeroAnatomyBuilder';
+import { buildHeroTextures, type HeroTexturePack } from './HeroTextures';
 
 export type CharacterAnimState = 'idle' | 'walk' | 'run' | 'jump';
 
+export interface CharacterMotionContext {
+  state: CharacterAnimState;
+  speedNorm: number;      // 0..1 relative to walk speed (>1 when sprinting)
+  turnRateRad: number;    // rad/s yaw angular velocity for natural banking
+  justLanded: boolean;    // triggers elastic landing absorption
+  gazeTargetWorld: THREE.Vector3 | null;
+}
+
 /**
- * Swappable character model abstraction.
- * Future milestones can implement this interface with a rigged GLTF/FBX mesh
- * and THREE.AnimationMixer without changing CharacterController or CameraController.
+ * Swappable character model abstraction (Task 2 expansion contract).
+ * Supports both rigged GLB human characters with mocap animations + ARKit facial morphs
+ * and a procedural fallback if model loading fails.
  */
 export interface ICharacterModel {
   readonly root: THREE.Group;
   setVisible(visible: boolean): void;
-  updateAnimation(state: CharacterAnimState, speedNorm: number, elapsed: number, dt: number): void;
+  getFaceWorldPosition(target: THREE.Vector3): THREE.Vector3;
+  updateAnimation(ctx: CharacterMotionContext, elapsed: number, dt: number): void;
   dispose(): void;
 }
 
+interface MorphMeshEntry {
+  mesh: THREE.Mesh;
+  dict: Record<string, number>;
+  influences: number[];
+}
+
 /**
- * Stylized placeholder adventurer / expedition captain model for Task 1.
- * Features articulated limbs, expedition coat, traveler's cloak, brass clasp,
- * leather cartographer satchel, and smooth procedural locomotion animation.
+ * Production rigged human protagonist powered by a local high-poly photogrammetric GLB
+ * (68-bone human skeleton + 1K normal/skin textures + 66 ARKit facial blendshapes)
+ * driven by real motion-captured human Idle / Walk / Run / Jump animations and
+ * layered living facial micro-animation (blinking, eye saccades, gaze, subtle expression).
  */
-export class ProceduralExpeditionHero implements ICharacterModel {
+export class GltfHumanHero implements ICharacterModel {
   public readonly root: THREE.Group;
 
-  private readonly bodyPivot: THREE.Group;
-  private readonly headGroup: THREE.Group;
-  private readonly leftArm: THREE.Group;
-  private readonly rightArm: THREE.Group;
-  private readonly leftLeg: THREE.Group;
-  private readonly rightLeg: THREE.Group;
-  private readonly cloakPivot: THREE.Group;
+  private readonly innerGroup: THREE.Group;
+  private readonly mixer: THREE.AnimationMixer;
+  private readonly actions = new Map<CharacterAnimState, THREE.AnimationAction>();
+  private readonly morphMeshes: MorphMeshEntry[] = [];
+  private readonly headBone: THREE.Object3D | null;
+  private readonly neckBone: THREE.Object3D | null;
+  private readonly faceAnchor: THREE.Object3D;
+  private readonly extraTextures: HeroTexturePack;
 
-  private stridePhase = 0;
+  private currentState: CharacterAnimState | null = null;
+  private disposed = false;
 
-  constructor() {
+  // Living facial expression & ocular state
+  private blinkTimer = 2.2;
+  private blinkProgress = -1;
+  private saccadeTimer = 1.4;
+  private targetLookX = 0; // -1 left .. +1 right
+  private targetLookY = 0; // -1 down .. +1 up
+  private currentLookX = 0;
+  private currentLookY = 0;
+  private currentHeadYaw = 0;
+  private currentHeadPitch = 0;
+
+  // Reusable scratch math objects (ZERO per-frame GC allocations)
+  private readonly tmpLocalTarget = new THREE.Vector3();
+  private readonly tmpFaceLocal = new THREE.Vector3();
+  private readonly tmpAdditiveQuat = new THREE.Quaternion();
+  private readonly tmpEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+
+  private constructor(
+    avatarScene: THREE.Group,
+    clips: Partial<Record<CharacterAnimState, THREE.AnimationClip>>
+  ) {
     this.root = new THREE.Group();
-    this.root.name = 'PlayerCharacterRoot';
+    this.root.name = 'HumanProtagonistRoot';
+    this.extraTextures = buildHeroTextures();
 
-    const coatMat = new THREE.MeshStandardMaterial({
-      color: '#1e2c3a',
-      roughness: 0.82,
-      metalness: 0.06,
+    // glTF humanoids face +Z; rotate inner wrapper by PI so hero faces -Z (bow of Meridian)
+    this.innerGroup = new THREE.Group();
+    this.innerGroup.rotation.y = Math.PI;
+    this.innerGroup.add(avatarScene);
+    this.root.add(this.innerGroup);
+
+    // Measure loaded rest-pose bounding box to seat feet accurately at Y = 0 and scale to ~1.78m
+    avatarScene.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(avatarScene);
+    const rawHeight = Math.max(0.5, box.max.y - box.min.y);
+    const scale = 1.78 / rawHeight;
+    this.innerGroup.scale.setScalar(scale);
+    this.innerGroup.position.y = -box.min.y * scale;
+
+    // Enhance realistic PBR shading on eyes, skin, lashes, and restyle clothing into maritime fantasy attire
+    const headBone = avatarScene.getObjectByName('Head') ?? null;
+    const neckBone = avatarScene.getObjectByName('Neck') ?? null;
+    const hipsNode = avatarScene.getObjectByName('Hips');
+    const spine2Node = avatarScene.getObjectByName('Spine2');
+    const hipsRestY = hipsNode ? hipsNode.position.y : 0.9336;
+    const hipsRestZ = hipsNode ? hipsNode.position.z : 0;
+
+    avatarScene.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        obj.castShadow = true;
+        obj.receiveShadow = true;
+        // Critical for close-up portrait camera so animated skinned meshes never cull prematurely
+        obj.frustumCulled = false;
+
+        const meshName = obj.name.toLowerCase();
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (const mat of mats) {
+          if (mat instanceof THREE.MeshStandardMaterial) {
+            if (meshName.includes('eyeball') || meshName.includes('eye_mesh')) {
+              mat.roughness = 0.05;
+              mat.metalness = 0.02;
+              mat.envMapIntensity = 1.65;
+            } else if (meshName.includes('head') || meshName.includes('body')) {
+              // Calibrate warm sunlit skin albedo so highlights never blow out under direct noon/dusk sun
+              mat.color.set('#d5bcab');
+              mat.roughness = 0.68;
+              mat.metalness = 0.0;
+              mat.envMapIntensity = 0.4;
+            } else if (meshName.includes('eyelash')) {
+              mat.depthWrite = false;
+              mat.alphaTest = 0.08;
+            } else if (meshName.includes('outfit_top')) {
+              // Replace modern logo shirt with rich woven maritime navy expedition wool while keeping GLB cloth normal folds
+              mat.map?.dispose();
+              mat.map = this.extraTextures.coatMap;
+              // coatMap is already deep navy (#1f2d3b), so multiply with light steel tint to preserve visible fabric folds
+              mat.color.set('#9cb6d0');
+              mat.roughness = 0.84;
+              mat.metalness = 0.03;
+              mat.envMapIntensity = 0.65;
+              mat.needsUpdate = true;
+            } else if (meshName.includes('outfit_bottom')) {
+              // Deep weathered slate-brown expedition trousers preserving real cloth folds
+              mat.color.set('#6e6357');
+              mat.roughness = 0.88;
+              mat.metalness = 0.02;
+              mat.envMapIntensity = 0.5;
+              mat.needsUpdate = true;
+            } else if (meshName.includes('outfit_shoes')) {
+              // Dark weathered saddle-leather seafarer boots
+              mat.map?.dispose();
+              mat.map = this.extraTextures.leatherMap;
+              mat.color.set('#a87a58');
+              mat.roughness = 0.58;
+              mat.metalness = 0.06;
+              mat.needsUpdate = true;
+            }
+          }
+        }
+
+        if (obj.morphTargetDictionary && obj.morphTargetInfluences) {
+          this.morphMeshes.push({
+            mesh: obj,
+            dict: obj.morphTargetDictionary,
+            influences: obj.morphTargetInfluences,
+          });
+        }
+      }
     });
-    const cloakMat = new THREE.MeshStandardMaterial({
-      color: '#4f2822',
-      roughness: 0.88,
-      metalness: 0.04,
-      side: THREE.DoubleSide,
-    });
-    const leatherMat = new THREE.MeshStandardMaterial({
-      color: '#4b3120',
-      roughness: 0.72,
+
+    // Attach subtle maritime adventurer accessories directly to skeleton bones so they move naturally with mocap!
+    const leatherAccessoryMat = new THREE.MeshStandardMaterial({
+      map: this.extraTextures.leatherMap,
+      bumpMap: this.extraTextures.leatherBump,
+      bumpScale: 0.005,
+      color: '#5a3b24',
+      roughness: 0.6,
       metalness: 0.08,
     });
-    const skinMat = new THREE.MeshStandardMaterial({
-      color: '#d9b391',
-      roughness: 0.78,
-    });
-    const hairMat = new THREE.MeshStandardMaterial({
-      color: '#251b15',
-      roughness: 0.88,
-    });
-    const brassMat = new THREE.MeshStandardMaterial({
-      color: '#d5ae62',
-      roughness: 0.32,
-      metalness: 0.85,
+    const brassAccessoryMat = new THREE.MeshStandardMaterial({
+      color: '#d8b468',
+      roughness: 0.28,
+      metalness: 0.88,
     });
 
-    this.bodyPivot = new THREE.Group();
-    this.root.add(this.bodyPivot);
+    if (hipsNode) {
+      // Fitted weathered leather expedition belt & antique brass buckle moving with Hips bone
+      const beltGroup = new THREE.Group();
+      beltGroup.position.set(0, 0.035, 0.008);
+      const beltBand = new THREE.Mesh(new THREE.CylinderGeometry(0.165, 0.168, 0.052, 20), leatherAccessoryMat);
+      beltBand.scale.set(1.12, 1, 0.78);
+      beltBand.castShadow = true;
+      const buckle = new THREE.Mesh(new THREE.BoxGeometry(0.058, 0.058, 0.018), brassAccessoryMat);
+      buckle.position.set(0, 0, 0.132);
+      const pouch = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.125, 0.115), leatherAccessoryMat);
+      pouch.position.set(-0.185, -0.04, 0.01);
+      pouch.rotation.z = 0.12;
+      pouch.castShadow = true;
+      beltGroup.add(beltBand, buckle, pouch);
+      hipsNode.add(beltGroup);
+    }
 
-    // Legs & expedition boots
-    const buildLeg = (xOffset: number): THREE.Group => {
-      const hip = new THREE.Group();
-      hip.position.set(xOffset, 0.82, 0);
+    if (spine2Node) {
+      // Brass map scroll case slung across the back (clean natural collar preserved on GLB mesh)
+      const scrollCase = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.028, 0.34, 10), brassAccessoryMat);
+      scrollCase.position.set(0.04, 0.04, -0.145);
+      scrollCase.rotation.z = -0.68;
+      scrollCase.castShadow = true;
+      spine2Node.add(scrollCase);
+    }
 
-      const thigh = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.072, 0.44, 10), coatMat);
-      thigh.position.y = -0.22;
-      thigh.castShadow = true;
+    this.headBone = headBone;
+    this.neckBone = neckBone;
 
-      const boot = new THREE.Mesh(new THREE.CylinderGeometry(0.076, 0.068, 0.4, 10), leatherMat);
-      boot.position.y = -0.62;
-      boot.castShadow = true;
+    // Attach accurate face anchor directly to the Head bone so portrait camera tracks living head motion!
+    this.faceAnchor = new THREE.Object3D();
+    if (this.headBone) {
+      this.faceAnchor.position.set(0, 0.075, 0.065); // slightly forward of Head bone center (bridge of nose/eyes)
+      this.headBone.add(this.faceAnchor);
+    } else {
+      this.faceAnchor.position.set(0, 1.62, -0.05);
+      this.root.add(this.faceAnchor);
+    }
 
-      const foot = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.08, 0.22), leatherMat);
-      foot.position.set(0, -0.78, -0.04);
-      foot.castShadow = true;
+    // Bind sanitized in-place motion-captured animations to the 68-bone skeleton
+    this.mixer = new THREE.AnimationMixer(avatarScene);
+    const states: CharacterAnimState[] = ['idle', 'walk', 'run', 'jump'];
+    for (const st of states) {
+      const clip = clips[st];
+      if (!clip) continue;
+      const sanitized = GltfHumanHero.sanitizeInPlaceClip(clip, hipsRestY, hipsRestZ);
+      const action = this.mixer.clipAction(sanitized);
+      if (st === 'jump') {
+        action.setLoop(THREE.LoopOnce, 1);
+        action.clampWhenFinished = true;
+      } else {
+        action.setLoop(THREE.LoopRepeat, Infinity);
+      }
+      this.actions.set(st, action);
+    }
 
-      hip.add(thigh, boot, foot);
-      return hip;
-    };
+    // Start immediately in living mocap standing idle
+    const idle = this.actions.get('idle');
+    if (idle) {
+      idle.play();
+      this.currentState = 'idle';
+      this.mixer.update(0.016);
+    }
+  }
 
-    this.leftLeg = buildLeg(-0.12);
-    this.rightLeg = buildLeg(0.12);
-    this.bodyPivot.add(this.leftLeg, this.rightLeg);
+  /**
+   * Strips XZ horizontal root-motion travel from mocap clips while preserving authentic
+   * vertical hip vault/bob calibrated to this avatar's exact leg length (zero floating/sinking).
+   */
+  private static sanitizeInPlaceClip(
+    clip: THREE.AnimationClip,
+    avatarHipsY: number,
+    avatarHipsZ: number
+  ): THREE.AnimationClip {
+    const cloned = clip.clone();
+    const filteredTracks: THREE.KeyframeTrack[] = [];
 
-    // Torso, flared expedition coat & belt
-    const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.19, 0.16, 0.56, 12), coatMat);
-    torso.position.y = 1.12;
-    torso.scale.set(1.12, 1, 0.78);
-    torso.castShadow = true;
-    this.bodyPivot.add(torso);
+    for (const track of cloned.tracks) {
+      // Remove any scale tracks that could distort head/body proportions
+      if (track.name.endsWith('.scale')) continue;
 
-    const coatSkirt = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.175, 0.255, 0.38, 12, 1, true),
-      coatMat
+      if (track.name === 'Hips.position' || track.name.endsWith('.Hips.position')) {
+        const vals = track.values;
+        // Compute mean Y of mocap clip so vertical gait bounce centers cleanly around avatarHipsY
+        let sumY = 0;
+        const count = Math.floor(vals.length / 3);
+        for (let i = 0; i < count; i++) {
+          sumY += vals[i * 3 + 1]!;
+        }
+        const meanY = count > 0 ? sumY / count : avatarHipsY;
+        const scaleRatio = meanY > 0.2 ? avatarHipsY / meanY : 1.0;
+
+        for (let i = 0; i < count; i++) {
+          vals[i * 3] = 0; // Remove lateral walk drift
+          vals[i * 3 + 1] = avatarHipsY + (vals[i * 3 + 1]! - meanY) * scaleRatio;
+          vals[i * 3 + 2] = avatarHipsZ; // Remove forward root-motion travel
+        }
+      }
+      filteredTracks.push(track);
+    }
+
+    cloned.tracks = filteredTracks;
+    return cloned;
+  }
+
+  public static async loadLocal(
+    baseModelUrl: string,
+    animationUrls: Record<CharacterAnimState, string>,
+    resources?: ResourceManager
+  ): Promise<GltfHumanHero> {
+    const loader = new GLTFLoader();
+    const avatarGltf = await loader.loadAsync(baseModelUrl);
+
+    const clips: Partial<Record<CharacterAnimState, THREE.AnimationClip>> = {};
+    const entries = Object.entries(animationUrls) as Array<[CharacterAnimState, string]>;
+    await Promise.all(
+      entries.map(async ([state, url]) => {
+        try {
+          const animGltf = await loader.loadAsync(url);
+          const first = animGltf.animations[0];
+          if (first) clips[state] = first;
+        } catch (err) {
+          resources?.recordError(
+            `hero_anim_${state}`,
+            `Failed to load animation "${url}": ${err instanceof Error ? err.message : String(err)}`
+          );
+        }
+      })
     );
-    coatSkirt.position.y = 0.76;
-    coatSkirt.scale.set(1.1, 1, 0.84);
-    coatSkirt.castShadow = true;
-    this.bodyPivot.add(coatSkirt);
 
-    const belt = new THREE.Mesh(new THREE.CylinderGeometry(0.185, 0.185, 0.08, 12), leatherMat);
-    belt.position.y = 0.91;
-    belt.scale.set(1.12, 1, 0.82);
-    this.bodyPivot.add(belt);
-
-    const buckle = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.07, 0.04), brassMat);
-    buckle.position.set(0, 0.91, -0.15);
-    this.bodyPivot.add(buckle);
-
-    // Cartographer's leather satchel & rolled chart tube on the right hip
-    const satchel = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.22, 0.2), leatherMat);
-    satchel.position.set(0.23, 0.86, 0.04);
-    satchel.rotation.z = -0.12;
-    satchel.castShadow = true;
-    const scrollTube = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.036, 0.38, 8), brassMat);
-    scrollTube.position.set(-0.18, 1.05, 0.16);
-    scrollTube.rotation.z = 0.58;
-    scrollTube.castShadow = true;
-    this.bodyPivot.add(satchel, scrollTube);
-
-    // Sculpted shoulder mantle & flowing traveler's cloak
-    const mantle = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.29, 0.22, 14), cloakMat);
-    mantle.position.y = 1.34;
-    mantle.scale.set(1.12, 1, 0.86);
-    mantle.castShadow = true;
-    this.bodyPivot.add(mantle);
-
-    const clasp = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.042, 0.025, 10), brassMat);
-    clasp.rotation.x = Math.PI * 0.5;
-    clasp.position.set(0, 1.34, -0.19);
-    this.bodyPivot.add(clasp);
-
-    this.cloakPivot = new THREE.Group();
-    this.cloakPivot.position.set(0, 1.35, 0.13);
-    const capeGeo = new THREE.PlaneGeometry(0.46, 0.82, 4, 6);
-    capeGeo.translate(0, -0.41, 0);
-    const capeMesh = new THREE.Mesh(capeGeo, cloakMat);
-    capeMesh.rotation.x = 0.14;
-    capeMesh.castShadow = true;
-    this.cloakPivot.add(capeMesh);
-    this.bodyPivot.add(this.cloakPivot);
-
-    // Arms & leather gloves
-    const buildArm = (xOffset: number): THREE.Group => {
-      const shoulder = new THREE.Group();
-      shoulder.position.set(xOffset, 1.32, 0);
-
-      const upper = new THREE.Mesh(new THREE.CylinderGeometry(0.062, 0.055, 0.34, 8), coatMat);
-      upper.position.y = -0.17;
-      upper.castShadow = true;
-
-      const forearm = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.045, 0.28, 8), leatherMat);
-      forearm.position.y = -0.45;
-      forearm.castShadow = true;
-
-      const hand = new THREE.Mesh(new THREE.SphereGeometry(0.046, 8, 8), leatherMat);
-      hand.position.y = -0.6;
-
-      shoulder.add(upper, forearm, hand);
-      return shoulder;
-    };
-
-    this.leftArm = buildArm(-0.26);
-    this.rightArm = buildArm(0.26);
-    this.bodyPivot.add(this.leftArm, this.rightArm);
-
-    // Head & windswept hair
-    this.headGroup = new THREE.Group();
-    this.headGroup.position.set(0, 1.54, 0);
-
-    const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.062, 0.12, 8), skinMat);
-    neck.position.y = -0.05;
-    const head = new THREE.Mesh(new THREE.SphereGeometry(0.125, 14, 12), skinMat);
-    head.position.y = 0.07;
-    head.scale.set(0.92, 1.06, 0.96);
-    head.castShadow = true;
-
-    const hairCap = new THREE.Mesh(
-      new THREE.SphereGeometry(0.132, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.62),
-      hairMat
-    );
-    hairCap.position.set(0, 0.09, 0.015);
-    hairCap.rotation.x = -0.18;
-    hairCap.castShadow = true;
-
-    this.headGroup.add(neck, head, hairCap);
-    this.bodyPivot.add(this.headGroup);
+    return new GltfHumanHero(avatarGltf.scene, clips);
   }
 
   public setVisible(visible: boolean): void {
     this.root.visible = visible;
   }
 
-  public updateAnimation(
-    state: CharacterAnimState,
-    speedNorm: number,
-    elapsed: number,
-    dt: number
-  ): void {
-    const smooth = Math.min(1, dt * 12);
+  public getFaceWorldPosition(target: THREE.Vector3): THREE.Vector3 {
+    this.root.updateMatrixWorld(true);
+    return this.faceAnchor.getWorldPosition(target);
+  }
 
-    if (state === 'walk' || state === 'run') {
-      const rate = state === 'run' ? 11.5 : 7.8;
-      this.stridePhase += dt * rate * Math.max(0.45, speedNorm);
-      const swing = Math.sin(this.stridePhase) * (state === 'run' ? 0.62 : 0.42) * speedNorm;
-      const bob = Math.abs(Math.cos(this.stridePhase)) * (state === 'run' ? 0.055 : 0.032) * speedNorm;
+  public updateAnimation(ctx: CharacterMotionContext, elapsed: number, dt: number): void {
+    if (this.disposed) return;
 
-      this.leftLeg.rotation.x = THREE.MathUtils.lerp(this.leftLeg.rotation.x, swing, smooth);
-      this.rightLeg.rotation.x = THREE.MathUtils.lerp(this.rightLeg.rotation.x, -swing, smooth);
-      this.leftArm.rotation.x = THREE.MathUtils.lerp(this.leftArm.rotation.x, -swing * 0.78, smooth);
-      this.rightArm.rotation.x = THREE.MathUtils.lerp(this.rightArm.rotation.x, swing * 0.78, smooth);
-      this.bodyPivot.position.y = THREE.MathUtils.lerp(this.bodyPivot.position.y, bob, smooth);
-      this.bodyPivot.rotation.x = THREE.MathUtils.lerp(
-        this.bodyPivot.rotation.x,
-        state === 'run' ? -0.1 : -0.04,
-        smooth
-      );
-      this.cloakPivot.rotation.x = THREE.MathUtils.lerp(
-        this.cloakPivot.rotation.x,
-        0.22 + speedNorm * 0.32 + Math.sin(elapsed * 5.2) * 0.05,
-        smooth
-      );
-    } else if (state === 'jump') {
-      this.leftLeg.rotation.x = THREE.MathUtils.lerp(this.leftLeg.rotation.x, 0.38, smooth);
-      this.rightLeg.rotation.x = THREE.MathUtils.lerp(this.rightLeg.rotation.x, -0.25, smooth);
-      this.leftArm.rotation.x = THREE.MathUtils.lerp(this.leftArm.rotation.x, -0.45, smooth);
-      this.rightArm.rotation.x = THREE.MathUtils.lerp(this.rightArm.rotation.x, -0.35, smooth);
-      this.bodyPivot.rotation.x = THREE.MathUtils.lerp(this.bodyPivot.rotation.x, -0.06, smooth);
-      this.cloakPivot.rotation.x = THREE.MathUtils.lerp(this.cloakPivot.rotation.x, 0.45, smooth);
-    } else {
-      // Calm breathing idle on the ship's deck with gentle sea breeze in the cloak
-      const breath = Math.sin(elapsed * 1.9) * 0.012;
-      this.leftLeg.rotation.x = THREE.MathUtils.lerp(this.leftLeg.rotation.x, 0, smooth);
-      this.rightLeg.rotation.x = THREE.MathUtils.lerp(this.rightLeg.rotation.x, 0, smooth);
-      this.leftArm.rotation.x = THREE.MathUtils.lerp(this.leftArm.rotation.x, Math.sin(elapsed * 1.5) * 0.03, smooth);
-      this.rightArm.rotation.x = THREE.MathUtils.lerp(this.rightArm.rotation.x, -Math.sin(elapsed * 1.5) * 0.03, smooth);
-      this.bodyPivot.position.y = THREE.MathUtils.lerp(this.bodyPivot.position.y, breath, smooth);
-      this.bodyPivot.rotation.x = THREE.MathUtils.lerp(this.bodyPivot.rotation.x, 0, smooth);
-      this.cloakPivot.rotation.x = THREE.MathUtils.lerp(
-        this.cloakPivot.rotation.x,
-        0.14 + Math.sin(elapsed * 2.4) * 0.06,
-        smooth
-      );
+    // 1. Crossfade smoothly between motion-captured human states
+    if (ctx.state !== this.currentState) {
+      const next = this.actions.get(ctx.state) ?? this.actions.get('idle');
+      const prev = this.currentState ? this.actions.get(this.currentState) : undefined;
+      if (next && next !== prev) {
+        next.reset();
+        next.enabled = true;
+        next.setEffectiveWeight(1);
+        next.play();
+        if (prev) {
+          prev.crossFadeTo(next, ctx.state === 'jump' ? 0.1 : 0.24, false);
+        }
+      }
+      this.currentState = ctx.state;
+    }
+
+    // Match playback cadence subtly to real ground movement speed so feet never skate
+    const activeAction = this.currentState ? this.actions.get(this.currentState) : undefined;
+    if (activeAction) {
+      if (this.currentState === 'walk') {
+        activeAction.setEffectiveTimeScale(THREE.MathUtils.clamp(ctx.speedNorm * 1.05, 0.72, 1.35));
+      } else if (this.currentState === 'run') {
+        activeAction.setEffectiveTimeScale(THREE.MathUtils.clamp(ctx.speedNorm * 0.68, 0.85, 1.25));
+      } else {
+        activeAction.setEffectiveTimeScale(1.0);
+      }
+    }
+
+    this.mixer.update(dt);
+
+    // 2. Additive human head gaze tracking (eyes & head naturally notice camera / Atlas / objects!)
+    this.updateLivingFaceAndGaze(ctx, elapsed, dt);
+  }
+
+  private setMorph(name: string, value: number): void {
+    const v = THREE.MathUtils.clamp(value, 0, 1);
+    for (const entry of this.morphMeshes) {
+      const idx = entry.dict[name];
+      if (idx !== undefined) {
+        entry.influences[idx] = v;
+      }
+    }
+  }
+
+  private updateLivingFaceAndGaze(ctx: CharacterMotionContext, elapsed: number, dt: number): void {
+    // --- A. Natural irregular blinking (fast close ~70ms, softer open ~140ms) ---
+    if (this.blinkProgress < 0) {
+      this.blinkTimer -= dt;
+      if (this.blinkTimer <= 0) {
+        this.blinkProgress = 0;
+        this.blinkTimer = 2.6 + ((Math.sin(elapsed * 29.3) * 0.5 + 0.5) * 3.1);
+      }
+    }
+
+    let blinkAmount = 0;
+    if (this.blinkProgress >= 0) {
+      this.blinkProgress += dt / 0.21;
+      if (this.blinkProgress >= 1) {
+        this.blinkProgress = -1;
+      } else {
+        const raw =
+          this.blinkProgress < 0.33
+            ? this.blinkProgress / 0.33
+            : 1 - (this.blinkProgress - 0.33) / 0.67;
+        blinkAmount = Math.sin(raw * Math.PI * 0.5);
+      }
+    }
+
+    this.setMorph('eyeBlinkLeft', blinkAmount);
+    this.setMorph('eyeBlinkRight', blinkAmount);
+
+    // --- B. Micro-saccadic eye movements (breaks lifeless doll stare immediately!) ---
+    this.saccadeTimer -= dt;
+    if (this.saccadeTimer <= 0) {
+      this.saccadeTimer = 1.2 + ((Math.sin(elapsed * 19.7) * 0.5 + 0.5) * 2.4);
+      if (ctx.gazeTargetWorld) {
+        this.targetLookX = Math.sin(elapsed * 8.3) * 0.14;
+        this.targetLookY = Math.cos(elapsed * 6.7) * 0.1;
+      } else {
+        this.targetLookX = Math.sin(elapsed * 4.9) * 0.36;
+        this.targetLookY = Math.cos(elapsed * 3.3) * 0.18;
+      }
+    }
+
+    const eyeLerp = 1 - Math.exp(-24 * dt);
+    this.currentLookX = THREE.MathUtils.lerp(this.currentLookX, this.targetLookX, eyeLerp);
+    this.currentLookY = THREE.MathUtils.lerp(this.currentLookY, this.targetLookY, eyeLerp);
+
+    // Drive synchronized ARKit eyeball + eyelid gaze morphs
+    const lookLeft = Math.max(0, -this.currentLookX);
+    const lookRight = Math.max(0, this.currentLookX);
+    const lookUp = Math.max(0, this.currentLookY);
+    const lookDown = Math.max(0, -this.currentLookY);
+
+    this.setMorph('eyeLookOutLeft', lookLeft);
+    this.setMorph('eyeLookInRight', lookLeft);
+    this.setMorph('eyeLookInLeft', lookRight);
+    this.setMorph('eyeLookOutRight', lookRight);
+    this.setMorph('eyeLookUpLeft', lookUp);
+    this.setMorph('eyeLookUpRight', lookUp);
+    this.setMorph('eyeLookDownLeft', lookDown);
+    this.setMorph('eyeLookDownRight', lookDown);
+
+    // --- C. Subtle living facial micro-expressions (calm composure, sea wind squint, breath) ---
+    const breathWave = Math.sin(elapsed * 1.45) * 0.5 + 0.5;
+    const focusSquint = ctx.state === 'run' ? 0.2 : 0.08 + Math.sin(elapsed * 0.55) * 0.04;
+    this.setMorph('eyeSquintLeft', focusSquint);
+    this.setMorph('eyeSquintRight', focusSquint);
+    this.setMorph('browInnerUp', 0.05 + Math.sin(elapsed * 0.42) * 0.04);
+    this.setMorph('browDownLeft', ctx.state === 'run' ? 0.16 : 0.04);
+    this.setMorph('browDownRight', ctx.state === 'run' ? 0.16 : 0.04);
+    this.setMorph('mouthSmileLeft', 0.06 + Math.sin(elapsed * 0.31) * 0.03);
+    this.setMorph('mouthSmileRight', 0.06 + Math.sin(elapsed * 0.31) * 0.03);
+    this.setMorph('jawOpen', ctx.state === 'run' ? 0.06 + breathWave * 0.05 : breathWave * 0.015);
+
+    // --- D. Subtle additive head/neck turn toward target (stacked cleanly on top of mocap pose) ---
+    let desiredYaw = 0;
+    let desiredPitch = 0;
+    if (ctx.gazeTargetWorld && this.headBone) {
+      this.root.worldToLocal(this.tmpLocalTarget.copy(ctx.gazeTargetWorld));
+      this.faceAnchor.getWorldPosition(this.tmpFaceLocal);
+      this.root.worldToLocal(this.tmpFaceLocal);
+      const dx = this.tmpLocalTarget.x - this.tmpFaceLocal.x;
+      const dy = this.tmpLocalTarget.y - this.tmpFaceLocal.y;
+      const dz = this.tmpLocalTarget.z - this.tmpFaceLocal.z;
+      const horiz = Math.hypot(dx, dz) || 0.001;
+      const rawYaw = Math.atan2(-dx, -dz);
+      const rawPitch = Math.atan2(dy, horiz);
+      if (Math.abs(rawYaw) < 1.2) {
+        desiredYaw = THREE.MathUtils.clamp(rawYaw * 0.55, -0.45, 0.45);
+        desiredPitch = THREE.MathUtils.clamp(-rawPitch * 0.4, -0.22, 0.22);
+      }
+    }
+
+    const headLerp = 1 - Math.exp(-5.5 * dt);
+    this.currentHeadYaw = THREE.MathUtils.lerp(this.currentHeadYaw, desiredYaw, headLerp);
+    this.currentHeadPitch = THREE.MathUtils.lerp(this.currentHeadPitch, desiredPitch, headLerp);
+
+    if (this.neckBone && (Math.abs(this.currentHeadYaw) > 0.002 || Math.abs(this.currentHeadPitch) > 0.002)) {
+      this.tmpEuler.set(this.currentHeadPitch * 0.4, this.currentHeadYaw * 0.4, 0, 'YXZ');
+      this.tmpAdditiveQuat.setFromEuler(this.tmpEuler);
+      this.neckBone.quaternion.multiply(this.tmpAdditiveQuat);
+    }
+    if (this.headBone && (Math.abs(this.currentHeadYaw) > 0.002 || Math.abs(this.currentHeadPitch) > 0.002)) {
+      this.tmpEuler.set(this.currentHeadPitch * 0.6, this.currentHeadYaw * 0.6, 0, 'YXZ');
+      this.tmpAdditiveQuat.setFromEuler(this.tmpEuler);
+      this.headBone.quaternion.multiply(this.tmpAdditiveQuat);
     }
   }
 
   public dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.mixer.stopAllAction();
+    this.morphMeshes.length = 0;
+    this.extraTextures.dispose();
+
+    const geos = new Set<THREE.BufferGeometry>();
+    const mats = new Set<THREE.Material>();
+    const texs = new Set<THREE.Texture>();
+
+    this.root.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        geos.add(obj.geometry);
+        const list = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (const m of list) {
+          mats.add(m);
+          const rec = m as unknown as Record<string, unknown>;
+          for (const val of Object.values(rec)) {
+            if (val instanceof THREE.Texture) texs.add(val);
+          }
+        }
+      }
+    });
+    geos.forEach((g) => g.dispose());
+    texs.forEach((t) => t.dispose());
+    mats.forEach((m) => m.dispose());
+  }
+}
+
+/**
+ * Self-contained procedural fallback character model used automatically if
+ * the GLB protagonist fails to load (Task 1/2 resource error resilience).
+ */
+export class ProceduralFallbackHero implements ICharacterModel {
+  public readonly root: THREE.Group;
+  private readonly textures: HeroTexturePack;
+  private readonly joints: HumanRigJoints;
+  private readonly headWorldAnchor: THREE.Object3D;
+  private stridePhase = 0;
+  private disposed = false;
+
+  constructor() {
+    this.textures = buildHeroTextures();
+    const built = buildRealisticHumanHero(this.textures);
+    this.root = built.root;
+    this.joints = built.joints;
+    this.headWorldAnchor = built.headWorldAnchor;
+  }
+
+  public setVisible(visible: boolean): void {
+    this.root.visible = visible;
+  }
+
+  public getFaceWorldPosition(target: THREE.Vector3): THREE.Vector3 {
+    return this.headWorldAnchor.getWorldPosition(target);
+  }
+
+  public updateAnimation(ctx: CharacterMotionContext, elapsed: number, dt: number): void {
+    if (this.disposed) return;
+    const j = this.joints;
+    const smooth = 1 - Math.exp(-12 * dt);
+    if (ctx.state === 'walk' || ctx.state === 'run') {
+      const rate = ctx.state === 'run' ? 10.2 : 6.8;
+      this.stridePhase += dt * rate;
+      const swing = Math.sin(this.stridePhase) * (ctx.state === 'run' ? 0.65 : 0.42);
+      j.leftHip.rotation.x = THREE.MathUtils.lerp(j.leftHip.rotation.x, swing, smooth);
+      j.rightHip.rotation.x = THREE.MathUtils.lerp(j.rightHip.rotation.x, -swing, smooth);
+      j.leftKnee.rotation.x = THREE.MathUtils.lerp(j.leftKnee.rotation.x, -Math.max(0, Math.cos(this.stridePhase)) * 0.85, smooth);
+      j.rightKnee.rotation.x = THREE.MathUtils.lerp(j.rightKnee.rotation.x, -Math.max(0, -Math.cos(this.stridePhase)) * 0.85, smooth);
+      j.leftUpperArm.rotation.x = THREE.MathUtils.lerp(j.leftUpperArm.rotation.x, -swing * 0.75, smooth);
+      j.rightUpperArm.rotation.x = THREE.MathUtils.lerp(j.rightUpperArm.rotation.x, swing * 0.75, smooth);
+    } else {
+      const breath = Math.sin(elapsed * 1.6) * 0.012;
+      j.chest.rotation.x = breath;
+      j.leftHip.rotation.x = THREE.MathUtils.lerp(j.leftHip.rotation.x, 0, smooth);
+      j.rightHip.rotation.x = THREE.MathUtils.lerp(j.rightHip.rotation.x, 0, smooth);
+      j.leftKnee.rotation.x = THREE.MathUtils.lerp(j.leftKnee.rotation.x, -0.04, smooth);
+      j.rightKnee.rotation.x = THREE.MathUtils.lerp(j.rightKnee.rotation.x, -0.04, smooth);
+      j.leftUpperArm.rotation.x = THREE.MathUtils.lerp(j.leftUpperArm.rotation.x, 0.03, smooth);
+      j.rightUpperArm.rotation.x = THREE.MathUtils.lerp(j.rightUpperArm.rotation.x, 0.03, smooth);
+    }
+  }
+
+  public dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.textures.dispose();
     this.root.traverse((obj) => {
       if (obj instanceof THREE.Mesh) {
         obj.geometry.dispose();
-        if (Array.isArray(obj.material)) {
-          obj.material.forEach((m) => m.dispose());
-        } else {
-          obj.material.dispose();
-        }
+        if (Array.isArray(obj.material)) obj.material.forEach((m) => m.dispose());
+        else obj.material.dispose();
       }
     });
   }
