@@ -25,7 +25,8 @@ export class CharacterController {
   private grounded = true;
   private footstepTimer = 0;
 
-  private readonly spawnPos = new THREE.Vector3(-0.42, MeridianShip.MAIN_DECK_Y, 2.75);
+  // Spawn on the clear port side of the main deck beside Atlas Zero so walking straight ahead is unobstructed
+  private readonly spawnPos = new THREE.Vector3(-1.18, MeridianShip.MAIN_DECK_Y, 3.15);
   private readonly motionCtx: CharacterMotionContext = {
     state: 'idle',
     speedNorm: 0,

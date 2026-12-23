@@ -247,6 +247,11 @@ export class GameEngine {
         this.cameraController.setPortraitFraming(distance, yawOffset, pitch),
       setSpyglass: (active: boolean) => this.cameraController.setSpyglassActive(active),
       toggleCameraMode: () => this.toggleCameraMode(),
+      getHeroTelemetry: () => ({
+        ...this.character.model.getTelemetry?.(),
+        localPos: this.character.getLocalPosition().toArray().map((n) => Number(n.toFixed(3))),
+      }),
+      triggerHeroBlink: () => this.character.model.triggerBlink?.(),
     };
 
     this.ready = true;

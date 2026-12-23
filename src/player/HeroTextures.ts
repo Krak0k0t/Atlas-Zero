@@ -476,18 +476,25 @@ function createFabricTextures(
   bCtx.fillStyle = '#808080';
   bCtx.fillRect(0, 0, S, S);
 
-  // Heavy maritime twill wool weave
-  for (let y = 0; y < S; y += 3) {
-    cCtx.fillStyle = y % 6 === 0 ? darkHex : 'rgba(255,255,255,0.04)';
-    cCtx.fillRect(0, y, S, 1.5);
-    bCtx.fillStyle = y % 6 === 0 ? '#686868' : '#969696';
-    bCtx.fillRect(0, y, S, 1.5);
+  // Fine isotropic wool melton weave (no distracting horizontal stripe banding!)
+  for (let i = 0; i < 4800; i++) {
+    const x = rand() * S;
+    const y = rand() * S;
+    const dark = rand() > 0.48;
+    cCtx.fillStyle = dark ? darkHex : 'rgba(130, 158, 188, 0.08)';
+    cCtx.fillRect(x, y, 2, 2);
+    bCtx.fillStyle = dark ? 'rgba(96, 96, 96, 0.35)' : 'rgba(156, 156, 156, 0.35)';
+    bCtx.fillRect(x, y, 2, 2);
   }
-  for (let x = 0; x < S; x += 3) {
-    cCtx.fillStyle = `rgba(0,0,0,${0.05 + rand() * 0.06})`;
-    cCtx.fillRect(x, 0, 1.2, S);
-    bCtx.fillStyle = x % 6 === 0 ? '#727272' : '#8e8e8e';
-    bCtx.fillRect(x, 0, 1.2, S);
+
+  // Subtle diagonal micro-twill fibers at low contrast
+  cCtx.strokeStyle = 'rgba(255, 255, 255, 0.025)';
+  cCtx.lineWidth = 1;
+  for (let k = -S; k < S * 2; k += 6) {
+    cCtx.beginPath();
+    cCtx.moveTo(k, 0);
+    cCtx.lineTo(k + S, S);
+    cCtx.stroke();
   }
 
   const coatMap = new THREE.CanvasTexture(cCanvas);

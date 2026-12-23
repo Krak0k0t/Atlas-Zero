@@ -19,11 +19,31 @@ export interface CharacterMotionContext {
  * Supports both rigged GLB human characters with mocap animations + ARKit facial morphs
  * and a procedural fallback if model loading fails.
  */
+export interface HeroAnimationTelemetry {
+  modelType: 'gltf_human' | 'procedural_fallback';
+  state: CharacterAnimState;
+  activeClipName: string;
+  clipTime: number;
+  isRunning: boolean;
+  morphs: Record<string, number>;
+  boneAngles: {
+    leftUpLegX: number;
+    rightUpLegX: number;
+    leftKneeX: number;
+    rightKneeX: number;
+    leftArmX: number;
+    rightArmX: number;
+    hipsY: number;
+  };
+}
+
 export interface ICharacterModel {
   readonly root: THREE.Group;
   setVisible(visible: boolean): void;
   getFaceWorldPosition(target: THREE.Vector3): THREE.Vector3;
   updateAnimation(ctx: CharacterMotionContext, elapsed: number, dt: number): void;
+  triggerBlink?: () => void;
+  getTelemetry?: () => HeroAnimationTelemetry;
   dispose(): void;
 }
 
@@ -48,6 +68,15 @@ export class GltfHumanHero implements ICharacterModel {
   private readonly morphMeshes: MorphMeshEntry[] = [];
   private readonly headBone: THREE.Object3D | null;
   private readonly neckBone: THREE.Object3D | null;
+  private readonly trackedBones: {
+    hips: THREE.Object3D | null;
+    leftUpLeg: THREE.Object3D | null;
+    rightUpLeg: THREE.Object3D | null;
+    leftLeg: THREE.Object3D | null;
+    rightLeg: THREE.Object3D | null;
+    leftArm: THREE.Object3D | null;
+    rightArm: THREE.Object3D | null;
+  };
   private readonly faceAnchor: THREE.Object3D;
   private readonly extraTextures: HeroTexturePack;
 
@@ -110,30 +139,41 @@ export class GltfHumanHero implements ICharacterModel {
 
         const meshName = obj.name.toLowerCase();
         const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-        for (const mat of mats) {
+        for (let mi = 0; mi < mats.length; mi++) {
+          const mat = mats[mi];
           if (mat instanceof THREE.MeshStandardMaterial) {
             if (meshName.includes('eyeball') || meshName.includes('eye_mesh')) {
-              mat.roughness = 0.05;
-              mat.metalness = 0.02;
-              mat.envMapIntensity = 1.65;
+              // Upgrade living eyeballs to clearcoat physical cornea for realistic wet sunlight catchlights
+              const cornea = new THREE.MeshPhysicalMaterial({
+                map: mat.map,
+                normalMap: mat.normalMap,
+                color: mat.color,
+                roughness: 0.08,
+                metalness: 0.0,
+                clearcoat: 1.0,
+                clearcoatRoughness: 0.03,
+                envMapIntensity: 1.85,
+              });
+              mat.dispose();
+              if (Array.isArray(obj.material)) obj.material[mi] = cornea;
+              else obj.material = cornea;
             } else if (meshName.includes('head') || meshName.includes('body')) {
               // Calibrate warm sunlit skin albedo so highlights never blow out under direct noon/dusk sun
               mat.color.set('#d5bcab');
-              mat.roughness = 0.68;
+              mat.roughness = 0.66;
               mat.metalness = 0.0;
-              mat.envMapIntensity = 0.4;
+              mat.envMapIntensity = 0.44;
             } else if (meshName.includes('eyelash')) {
               mat.depthWrite = false;
               mat.alphaTest = 0.08;
             } else if (meshName.includes('outfit_top')) {
-              // Replace modern logo shirt with rich woven maritime navy expedition wool while keeping GLB cloth normal folds
+              // Replace modern logo shirt with rich woven maritime navy wool melton while keeping GLB cloth normal folds
               mat.map?.dispose();
               mat.map = this.extraTextures.coatMap;
-              // coatMap is already deep navy (#1f2d3b), so multiply with light steel tint to preserve visible fabric folds
-              mat.color.set('#9cb6d0');
+              mat.color.set('#a8c2dc');
               mat.roughness = 0.84;
               mat.metalness = 0.03;
-              mat.envMapIntensity = 0.65;
+              mat.envMapIntensity = 0.62;
               mat.needsUpdate = true;
             } else if (meshName.includes('outfit_bottom')) {
               // Deep weathered slate-brown expedition trousers preserving real cloth folds
@@ -207,6 +247,15 @@ export class GltfHumanHero implements ICharacterModel {
 
     this.headBone = headBone;
     this.neckBone = neckBone;
+    this.trackedBones = {
+      hips: hipsNode ?? null,
+      leftUpLeg: avatarScene.getObjectByName('LeftUpLeg') ?? null,
+      rightUpLeg: avatarScene.getObjectByName('RightUpLeg') ?? null,
+      leftLeg: avatarScene.getObjectByName('LeftLeg') ?? null,
+      rightLeg: avatarScene.getObjectByName('RightLeg') ?? null,
+      leftArm: avatarScene.getObjectByName('LeftArm') ?? null,
+      rightArm: avatarScene.getObjectByName('RightArm') ?? null,
+    };
 
     // Attach accurate face anchor directly to the Head bone so portrait camera tracks living head motion!
     this.faceAnchor = new THREE.Object3D();
@@ -358,6 +407,49 @@ export class GltfHumanHero implements ICharacterModel {
     this.updateLivingFaceAndGaze(ctx, elapsed, dt);
   }
 
+  public triggerBlink(): void {
+    this.blinkProgress = 0.001;
+  }
+
+  public getTelemetry(): HeroAnimationTelemetry {
+    const active = this.currentState ? this.actions.get(this.currentState) : undefined;
+    const readMorph = (name: string): number => {
+      for (const m of this.morphMeshes) {
+        const idx = m.dict[name];
+        if (idx !== undefined) return Number((m.influences[idx] ?? 0).toFixed(3));
+      }
+      return 0;
+    };
+    const rotX = (b: THREE.Object3D | null) => Number((b ? b.rotation.x : 0).toFixed(3));
+    return {
+      modelType: 'gltf_human',
+      state: this.currentState ?? 'idle',
+      activeClipName: active?.getClip().name ?? 'none',
+      clipTime: Number((active?.time ?? 0).toFixed(3)),
+      isRunning: Boolean(active?.isRunning()),
+      morphs: {
+        eyeBlinkLeft: readMorph('eyeBlinkLeft'),
+        eyeBlinkRight: readMorph('eyeBlinkRight'),
+        eyeLookInLeft: readMorph('eyeLookInLeft'),
+        eyeLookOutLeft: readMorph('eyeLookOutLeft'),
+        eyeLookUpLeft: readMorph('eyeLookUpLeft'),
+        eyeSquintLeft: readMorph('eyeSquintLeft'),
+        browInnerUp: readMorph('browInnerUp'),
+        mouthSmileLeft: readMorph('mouthSmileLeft'),
+        jawOpen: readMorph('jawOpen'),
+      },
+      boneAngles: {
+        leftUpLegX: rotX(this.trackedBones.leftUpLeg),
+        rightUpLegX: rotX(this.trackedBones.rightUpLeg),
+        leftKneeX: rotX(this.trackedBones.leftLeg),
+        rightKneeX: rotX(this.trackedBones.rightLeg),
+        leftArmX: rotX(this.trackedBones.leftArm),
+        rightArmX: rotX(this.trackedBones.rightArm),
+        hipsY: Number((this.trackedBones.hips?.position.y ?? 0).toFixed(3)),
+      },
+    };
+  }
+
   private setMorph(name: string, value: number): void {
     const v = THREE.MathUtils.clamp(value, 0, 1);
     for (const entry of this.morphMeshes) {
@@ -439,9 +531,9 @@ export class GltfHumanHero implements ICharacterModel {
     this.setMorph('mouthSmileRight', 0.06 + Math.sin(elapsed * 0.31) * 0.03);
     this.setMorph('jawOpen', ctx.state === 'run' ? 0.06 + breathWave * 0.05 : breathWave * 0.015);
 
-    // --- D. Subtle additive head/neck turn toward target (stacked cleanly on top of mocap pose) ---
+    // --- D. Subtle additive head/neck turn toward target (lifts natural resting gaze slightly toward eye level) ---
     let desiredYaw = 0;
-    let desiredPitch = 0;
+    let desiredPitch = -0.09; // Natural alert upright eye-level gaze countering mocap downward chin tilt
     if (ctx.gazeTargetWorld && this.headBone) {
       this.root.worldToLocal(this.tmpLocalTarget.copy(ctx.gazeTargetWorld));
       this.faceAnchor.getWorldPosition(this.tmpFaceLocal);
@@ -452,9 +544,9 @@ export class GltfHumanHero implements ICharacterModel {
       const horiz = Math.hypot(dx, dz) || 0.001;
       const rawYaw = Math.atan2(-dx, -dz);
       const rawPitch = Math.atan2(dy, horiz);
-      if (Math.abs(rawYaw) < 1.2) {
-        desiredYaw = THREE.MathUtils.clamp(rawYaw * 0.55, -0.45, 0.45);
-        desiredPitch = THREE.MathUtils.clamp(-rawPitch * 0.4, -0.22, 0.22);
+      if (Math.abs(rawYaw) < 1.35) {
+        desiredYaw = THREE.MathUtils.clamp(rawYaw * 0.58, -0.45, 0.45);
+        desiredPitch = THREE.MathUtils.clamp(-0.09 - rawPitch * 0.45, -0.32, 0.16);
       }
     }
 
