@@ -1,0 +1,81 @@
+import * as THREE from 'three';
+import type { EventBus } from '../core/EventBus';
+import type { ResourceManager } from '../core/ResourceManager';
+import type { GameSettings, QualityLevel, TimeOfDayPreset } from '../core/types';
+import { EnvironmentBuilder } from './EnvironmentBuilder';
+import { LightingSystem } from './LightingSystem';
+import { MeridianShip } from './MeridianShip';
+import { buildProceduralTextures, type ProceduralTexturePack } from './ProceduralTextures';
+
+/**
+ * Top-level 3D world scene orchestrator for ATLAS ZERO.
+ * Owns lighting, Eydor environment, Meridian ship, and provides hooks
+ * for future regions, dynamic weather, and Eydor's Rewriting states.
+ */
+export class WorldScene {
+  public readonly scene: THREE.Scene;
+  public readonly lighting: LightingSystem;
+  public readonly environment: EnvironmentBuilder;
+  public readonly ship: MeridianShip;
+  public readonly textures: ProceduralTexturePack;
+
+  private shipMotionEnabled: boolean;
+  private readonly unsubs: Array<() => void> = [];
+
+  constructor(
+    renderer: THREE.WebGLRenderer,
+    resources: ResourceManager,
+    bus: EventBus,
+    initialSettings: GameSettings
+  ) {
+    this.scene = new THREE.Scene();
+    this.shipMotionEnabled = initialSettings.shipMotion;
+
+    this.textures = buildProceduralTextures(resources);
+    this.lighting = new LightingSystem(this.scene, renderer);
+    const palette = this.lighting.applyPreset(initialSettings.timeOfDay);
+
+    this.environment = new EnvironmentBuilder(resources, this.textures, palette);
+    this.scene.add(this.environment.root);
+
+    this.ship = new MeridianShip(resources, this.textures);
+    this.ship.setLanternIntensity(palette.lanternIntensity);
+    this.scene.add(this.ship.root);
+
+    this.applyQuality(initialSettings.quality);
+
+    this.unsubs.push(
+      bus.on('settings:changed', ({ settings, changedKey }) => {
+        this.shipMotionEnabled = settings.shipMotion;
+        if (!changedKey || changedKey === 'quality') {
+          this.applyQuality(settings.quality);
+        }
+        if (!changedKey || changedKey === 'timeOfDay') {
+          this.applyTimeOfDay(settings.timeOfDay);
+        }
+      })
+    );
+  }
+
+  public applyQuality(quality: QualityLevel): void {
+    this.lighting.applyQuality(quality);
+    this.environment.applyQuality(quality);
+  }
+
+  public applyTimeOfDay(preset: TimeOfDayPreset): void {
+    const palette = this.lighting.applyPreset(preset);
+    this.environment.applyPalette(palette);
+    this.ship.setLanternIntensity(palette.lanternIntensity);
+  }
+
+  public update(elapsed: number, dt: number, cameraWorldPos: THREE.Vector3): void {
+    this.ship.update(elapsed, dt, this.shipMotionEnabled);
+    this.environment.update(elapsed, dt, cameraWorldPos);
+  }
+
+  public dispose(): void {
+    for (const unsub of this.unsubs) unsub();
+    this.unsubs.length = 0;
+    this.lighting.dispose();
+  }
+}

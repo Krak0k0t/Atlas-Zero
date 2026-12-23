@@ -1,0 +1,21 @@
+{
+  "name": "atlas-zero",
+  "version": "0.1.0",
+  "private": true,
+  "description": "ATLAS ZERO: THE WORLD THAT FORGOT ITSELF — 3D Browser Adventure RPG Foundation",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "typecheck": "tsc --noEmit",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview --host"
+  },
+  "dependencies": {
+    "three": "^0.170.0"
+  },
+  "devDependencies": {
+    "@types/three": "^0.170.0",
+    "typescript": "^5.7.0",
+    "vite": "^6.0.0"
+  }
+}

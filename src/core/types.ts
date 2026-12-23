@@ -1,0 +1,87 @@
+import type * as THREE from 'three';
+
+export type QualityLevel = 'low' | 'medium' | 'high';
+export type TimeOfDayPreset = 'golden_dusk' | 'misty_dawn' | 'eydor_noon';
+export type CameraMode = 'third_person' | 'first_person';
+
+export interface GameSettings {
+  quality: QualityLevel;
+  fov: number;
+  mouseSensitivity: number;
+  invertY: boolean;
+  cameraMode: CameraMode;
+  timeOfDay: TimeOfDayPreset;
+  audioVolume: number;
+  shipMotion: boolean;
+  showControls: boolean;
+  showPerformance: boolean;
+}
+
+export interface InspectContent {
+  id: string;
+  title: string;
+  subtitle: string;
+  category: 'artifact' | 'document' | 'navigation' | 'vista' | 'log';
+  body: string[];
+  quote?: string;
+  journalEntryId?: string;
+  objectiveId?: string;
+}
+
+export interface InteractableObject {
+  id: string;
+  label: string;
+  actionVerb: string;
+  object3D: THREE.Object3D;
+  /** World-space (or ship-local) anchor position used for proximity & UI targeting */
+  getWorldPosition(target: THREE.Vector3): THREE.Vector3;
+  radius: number;
+  /** Optional custom callback executed when the player presses E */
+  onInteract: () => void;
+  /** Visual highlight ring or subtle emissive cue */
+  setHighlighted?: (highlighted: boolean) => void;
+}
+
+export interface JournalObjective {
+  id: string;
+  title: string;
+  description: string;
+  completed: boolean;
+  optional?: boolean;
+}
+
+export interface JournalEntry {
+  id: string;
+  title: string;
+  dateLabel: string;
+  category: 'Свидетельство' | 'Запись капитана' | 'Наблюдение' | 'Наследство';
+  summary: string;
+  details: string[];
+  quote?: string;
+  unlocked: boolean;
+  unlockedAt?: number;
+}
+
+export interface CodexEntry {
+  id: string;
+  title: string;
+  subtitle: string;
+  group: 'Команда «Меридиана»' | 'Семь цивилизаций Эйдора' | 'Судно и Атлас';
+  description: string;
+}
+
+export interface PerformanceTelemetry {
+  fps: number;
+  frameMs: number;
+  drawCalls: number;
+  triangles: number;
+}
+
+export interface DeckSample {
+  /** Surface height in ship-local Y coordinates */
+  height: number;
+  /** Whether the horizontal position is walkable on the Meridian */
+  walkable: boolean;
+  /** Zone tag for footsteps, camera hints, or events */
+  zone: 'main_deck' | 'quarterdeck' | 'forecastle' | 'stairs_aft' | 'stairs_fore';
+}

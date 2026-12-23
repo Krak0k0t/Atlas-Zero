@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <title>ATLAS ZERO: The World That Forgot Itself</title>
+    <meta
+      name="description"
+      content="ATLAS ZERO: THE WORLD THAT FORGOT ITSELF — 3D Adventure RPG. Экспедиция «Меридиан» у берегов Эйдора."
+    />
+  </head>
+  <body>
+    <div id="app">
+      <canvas id="game-canvas" aria-label="ATLAS ZERO 3D World"></canvas>
+
+      <!-- Loading curtain dissolved smoothly once procedural assets & world are ready -->
+      <div id="loading-screen" class="loading-screen" role="status" aria-live="polite">
+        <div class="loading-emblem">
+          <div class="compass-ring"></div>
+          <div class="compass-core"></div>
+        </div>
+        <h1 class="loading-title">ATLAS ZERO</h1>
+        <p class="loading-subtitle">THE WORLD THAT FORGOT ITSELF</p>
+        <div class="loading-bar-track">
+          <div id="loading-bar-fill" class="loading-bar-fill"></div>
+        </div>
+        <p id="loading-status" class="loading-status">Инициализация экспедиции «Меридиан»…</p>
+      </div>
+
+      <!-- HUD, Journal, Settings, Pause & Inspection Overlays mounted here -->
+      <div id="ui-root" class="ui-root"></div>
+
+      <!-- Fatal WebGL / initialization fallback -->
+      <div id="fatal-error" class="fatal-error hidden" role="alert">
+        <div class="fatal-card">
+          <h2>Не удалось запустить 3D-сцену</h2>
+          <p id="fatal-error-message"></p>
+          <p class="fatal-hint">
+            Убедитесь, что в браузере включено аппаратное ускорение и поддержка WebGL 2.
+          </p>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

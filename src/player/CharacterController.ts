@@ -1,0 +1,174 @@
+import * as THREE from 'three';
+import type { EventBus } from '../core/EventBus';
+import { MeridianShip } from '../scene/MeridianShip';
+import type { MovementInput } from './InputManager';
+import type { CharacterAnimState, ICharacterModel } from './PlayerCharacter';
+
+const WALK_SPEED = 3.45;
+const RUN_SPEED = 5.65;
+const JUMP_VELOCITY = 5.45;
+const GRAVITY = -16.2;
+
+export class CharacterController {
+  public readonly model: ICharacterModel;
+  private readonly ship: MeridianShip;
+  private readonly bus: EventBus;
+
+  // Ship-local coordinates so the player moves naturally with the anchored deck
+  private readonly localPos = new THREE.Vector3();
+  private readonly velocity = new THREE.Vector3();
+  private heading = 0; // 0 = facing -Z (bow & ancient coastal city)
+  private grounded = true;
+  private footstepTimer = 0;
+
+  private readonly tmpWorld = new THREE.Vector3();
+  private readonly spawnPos = new THREE.Vector3(-0.42, MeridianShip.MAIN_DECK_Y, 2.75);
+
+  constructor(model: ICharacterModel, ship: MeridianShip, bus: EventBus) {
+    this.model = model;
+    this.ship = ship;
+    this.bus = bus;
+
+    // Attach character directly under MeridianShip root for rock-solid deck footing
+    this.ship.root.add(this.model.root);
+    this.resetPosition();
+  }
+
+  public resetPosition(): void {
+    this.localPos.copy(this.spawnPos);
+    this.velocity.set(0, 0, 0);
+    this.heading = 0;
+    this.grounded = true;
+    this.syncModelTransform();
+  }
+
+  public getLocalPosition(target = new THREE.Vector3()): THREE.Vector3 {
+    return target.copy(this.localPos);
+  }
+
+  public getWorldPosition(target = new THREE.Vector3()): THREE.Vector3 {
+    return this.ship.root.localToWorld(target.copy(this.localPos));
+  }
+
+  public getEyeWorldPosition(target = new THREE.Vector3()): THREE.Vector3 {
+    return this.ship.root.localToWorld(target.set(this.localPos.x, this.localPos.y + 1.62, this.localPos.z));
+  }
+
+  public getHeading(): number {
+    return this.heading;
+  }
+
+  public update(input: MovementInput, cameraYaw: number, elapsed: number, dt: number): void {
+    const moveLen = Math.hypot(input.forward, input.right);
+    const hasMove = moveLen > 0.01;
+    const targetSpeed = input.sprint ? RUN_SPEED : WALK_SPEED;
+
+    let desiredVx = 0;
+    let desiredVz = 0;
+
+    if (hasMove) {
+      const nf = input.forward / moveLen;
+      const nr = input.right / moveLen;
+
+      // Camera forward in XZ when yaw=0 is (0, 0, -1); right is (+1, 0, 0)
+      const fwdX = -Math.sin(cameraYaw);
+      const fwdZ = -Math.cos(cameraYaw);
+      const rightX = Math.cos(cameraYaw);
+      const rightZ = -Math.sin(cameraYaw);
+
+      const dirX = fwdX * nf + rightX * nr;
+      const dirZ = fwdZ * nf + rightZ * nr;
+
+      desiredVx = dirX * targetSpeed;
+      desiredVz = dirZ * targetSpeed;
+
+      // Smoothly turn character toward movement direction
+      const targetHeading = Math.atan2(-dirX, -dirZ);
+      let delta = targetHeading - this.heading;
+      while (delta > Math.PI) delta -= Math.PI * 2;
+      while (delta < -Math.PI) delta += Math.PI * 2;
+      this.heading += delta * Math.min(1, dt * 11);
+    }
+
+    const accel = this.grounded ? 14 : 5;
+    const blend = Math.min(1, dt * accel);
+    this.velocity.x = THREE.MathUtils.lerp(this.velocity.x, desiredVx, blend);
+    this.velocity.z = THREE.MathUtils.lerp(this.velocity.z, desiredVz, blend);
+
+    // Jump impulse on Space
+    if (input.jumpPressed && this.grounded) {
+      this.velocity.y = JUMP_VELOCITY;
+      this.grounded = false;
+      this.bus.emit('audio:sfx', { effect: 'footstep' });
+    }
+
+    // Gravity
+    this.velocity.y += GRAVITY * dt;
+
+    // Horizontal motion + deck boundary & prop collision resolution
+    const nextX = this.localPos.x + this.velocity.x * dt;
+    const nextZ = this.localPos.z + this.velocity.z * dt;
+    const resolved = this.ship.resolveWalkablePosition(
+      this.localPos.x,
+      this.localPos.z,
+      nextX,
+      nextZ,
+      this.localPos.y
+    );
+
+    this.localPos.x = resolved.x;
+    this.localPos.z = resolved.z;
+
+    // Vertical integration & crisp deck landing / smooth stair descent
+    const nextY = this.localPos.y + this.velocity.y * dt;
+    const groundY = resolved.deck.height;
+
+    if (nextY <= groundY) {
+      if (!this.grounded && this.velocity.y < -2.2) {
+        this.bus.emit('audio:sfx', { effect: 'footstep' });
+      }
+      this.localPos.y = groundY;
+      this.velocity.y = 0;
+      this.grounded = true;
+    } else if (this.grounded && nextY - groundY < 0.28 && this.velocity.y <= 0) {
+      // Smoothly glue downward when walking down companionway stairs
+      this.localPos.y = groundY;
+      this.velocity.y = 0;
+    } else {
+      this.localPos.y = nextY;
+      this.grounded = false;
+    }
+
+    this.syncModelTransform();
+
+    // Locomotion animation state & wooden plank footsteps
+    const horizSpeed = Math.hypot(this.velocity.x, this.velocity.z);
+    let animState: CharacterAnimState = 'idle';
+    if (!this.grounded) {
+      animState = 'jump';
+    } else if (horizSpeed > 4.2) {
+      animState = 'run';
+    } else if (horizSpeed > 0.22) {
+      animState = 'walk';
+    }
+
+    if (this.grounded && horizSpeed > 0.4) {
+      this.footstepTimer -= dt * (animState === 'run' ? 2.85 : 1.95);
+      if (this.footstepTimer <= 0) {
+        this.footstepTimer = 1;
+        this.bus.emit('audio:sfx', { effect: 'footstep' });
+      }
+    } else {
+      this.footstepTimer = 0.25;
+    }
+
+    this.model.updateAnimation(animState, Math.min(1, horizSpeed / WALK_SPEED), elapsed, dt);
+    this.ship.root.updateMatrixWorld(false);
+    this.tmpWorld.copy(this.localPos);
+  }
+
+  private syncModelTransform(): void {
+    this.model.root.position.copy(this.localPos);
+    this.model.root.rotation.y = this.heading;
+  }
+}
