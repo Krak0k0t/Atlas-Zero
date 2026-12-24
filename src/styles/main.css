@@ -1653,6 +1653,57 @@ body,
   backdrop-filter: blur(8px);
 }
 
+.helm-harbor-guide {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 9px;
+  padding: 5px 9px;
+  background: rgba(201, 161, 90, 0.1);
+  border: 1px solid rgba(201, 161, 90, 0.34);
+  border-left: 3px solid var(--gold-bright);
+  border-radius: 3px;
+}
+
+.helm-harbor-guide.guide-close,
+.helm-harbor-guide.guide-docking {
+  background: rgba(34, 199, 142, 0.12);
+  border-color: rgba(68, 212, 164, 0.38);
+  border-left-color: #4ce0ae;
+}
+
+.helm-harbor-guide.guide-warn {
+  background: rgba(214, 92, 66, 0.16);
+  border-color: rgba(224, 110, 84, 0.45);
+  border-left-color: #f08a6c;
+}
+
+.helm-harbor-title {
+  font-family: var(--font-display);
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  color: var(--gold-bright);
+  white-space: nowrap;
+}
+
+.helm-harbor-guide.guide-close .helm-harbor-title,
+.helm-harbor-guide.guide-docking .helm-harbor-title {
+  color: #9bf5d4;
+}
+
+.helm-harbor-guide.guide-warn .helm-harbor-title {
+  color: #ffc2ad;
+}
+
+.helm-harbor-cue {
+  font-size: 0.71rem;
+  color: #e9dec8;
+  text-align: right;
+  line-height: 1.25;
+}
+
 .helm-nav-top {
   display: flex;
   align-items: center;
@@ -1836,6 +1887,16 @@ body,
 }
 
 @media (max-width: 720px) {
+  .helm-harbor-guide {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+  }
+
+  .helm-harbor-cue {
+    text-align: left;
+  }
+
   .helm-nav-top {
     flex-direction: column;
     align-items: stretch;

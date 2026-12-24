@@ -43,6 +43,8 @@ export interface ShipNavigationSnapshot {
   distanceToTargetMeters: number;
   bearingToTargetDeg: number;
   distanceToCalderaMeters: number;
+  bearingToCalderaDeg: number;
+  onWatersideOfBerth: boolean;
   wind: WindSnapshot;
   pointOfSail: PointOfSailEvaluation;
 }
@@ -166,11 +168,11 @@ const PORT_BOX_HAZARDS: readonly OrientedBoxHazard[] = [
   { x: 60.5, z: -270.5, halfW: 2.6, halfD: 10.0, rotY: 0.30 }, // timberPier2
   { x: -28.0, z: -246.0, halfW: 18.0, halfD: 3.1, rotY: -0.35 }, // moleWall
   { x: 12.0, z: -286.0, halfW: 26.0, halfD: 2.2, rotY: 0.0 },  // ancient aqueduct piers
-  // Moored merchant vessels inside the harbor basin
-  { x: 38.8, z: -261.5, halfW: 2.1, halfD: 8.8, rotY: 0.22 },
-  { x: 52.8, z: -262.0, halfW: 2.1, halfD: 8.8, rotY: 0.26 },
-  { x: 69.5, z: -267.0, halfW: 2.1, halfD: 8.8, rotY: 0.30 },
-  { x: -6.0, z: -267.0, halfW: 2.1, halfD: 8.8, rotY: -0.65 },
+  // Moored merchant vessels inside the harbor basin (synchronized with EnvironmentBuilder mooredSpecs)
+  { x: 39.0, z: -259.5, halfW: 2.2, halfD: 8.6, rotY: 0.22 },   // trade_carrack
+  { x: 52.5, z: -260.0, halfW: 2.0, halfD: 8.0, rotY: 0.26 },   // coastal_brigantine
+  { x: 69.6, z: -267.0, halfW: 1.9, halfD: 7.4, rotY: 0.30 },   // lateen_felucca
+  { x: -14.5, z: -260.5, halfW: 1.75, halfD: 6.4, rotY: -0.35 }, // harbor_sloop (tucked by west mole)
 ];
 
 // Three hull circles along the Meridian's centerline (stern, midship, bow) matching its 22.6m x 7.34m beam
@@ -776,11 +778,15 @@ export class ShipNavigationSystem {
     const dx = targetX - this.x;
     const dz = targetZ - this.z;
     const distTarget = Math.hypot(dx, dz);
-    const distCaldera = Math.hypot(CALDERA_BERTH.x - this.x, CALDERA_BERTH.z - this.z);
+    const cdx = CALDERA_BERTH.x - this.x;
+    const cdz = CALDERA_BERTH.z - this.z;
+    const distCaldera = Math.hypot(cdx, cdz);
 
     // World compass bearing to destination (0 = N/-Z, 90 = E/+X, 180 = S/+Z, 270 = W/-X)
     const targetYaw = Math.atan2(-dx, -dz);
     const bearingToTargetDeg = (((-THREE.MathUtils.radToDeg(targetYaw)) % 360) + 360) % 360;
+    const calderaYaw = Math.atan2(-cdx, -cdz);
+    const bearingToCalderaDeg = (((-THREE.MathUtils.radToDeg(calderaYaw)) % 360) + 360) % 360;
     const compassDeg = (((-THREE.MathUtils.radToDeg(this.headingRad)) % 360) + 360) % 360;
 
     return {
@@ -804,6 +810,8 @@ export class ShipNavigationSystem {
       distanceToTargetMeters: distTarget,
       bearingToTargetDeg,
       distanceToCalderaMeters: distCaldera,
+      bearingToCalderaDeg,
+      onWatersideOfBerth: this.isOnWatersideOfArrivalPier(this.x, this.z),
       wind: this.wind.snapshot,
       pointOfSail: this.pointOfSail,
     };

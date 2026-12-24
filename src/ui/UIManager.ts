@@ -61,6 +61,9 @@ export class UIManager {
   private readonly routeTargetEl: HTMLDivElement;
   private readonly routeDistEl: HTMLDivElement;
   private readonly helmModeBadgeEl: HTMLDivElement;
+  private readonly harborGuideEl: HTMLDivElement;
+  private readonly harborGuideTitleEl: HTMLSpanElement;
+  private readonly harborGuideCueEl: HTMLSpanElement;
   private helmActive = false;
   private maritimeHudVisible = false;
 
@@ -245,6 +248,10 @@ export class UIManager {
     this.helmNavPanelEl.id = 'helm-nav-panel';
     this.helmNavPanelEl.className = 'helm-nav-panel hidden';
     this.helmNavPanelEl.innerHTML = `
+      <div id="hud-harbor-guide" class="helm-harbor-guide hidden">
+        <span id="hud-harbor-title" class="helm-harbor-title">ГЛАВНЫЙ ПРИЧАЛ · 180 м</span>
+        <span id="hud-harbor-cue" class="helm-harbor-cue">Вход в гавань между красным и изумрудным огнями</span>
+      </div>
       <div class="helm-nav-top">
         <div class="helm-wind-box">
           <svg class="wind-rose-svg" viewBox="0 0 64 64" aria-label="Роза ветров">
@@ -304,6 +311,9 @@ export class UIManager {
     this.routeTargetEl = this.helmNavPanelEl.querySelector('#hud-route-target') as HTMLDivElement;
     this.routeDistEl = this.helmNavPanelEl.querySelector('#hud-route-dist') as HTMLDivElement;
     this.helmModeBadgeEl = this.helmNavPanelEl.querySelector('#hud-helm-mode-badge') as HTMLDivElement;
+    this.harborGuideEl = this.helmNavPanelEl.querySelector('#hud-harbor-guide') as HTMLDivElement;
+    this.harborGuideTitleEl = this.helmNavPanelEl.querySelector('#hud-harbor-title') as HTMLSpanElement;
+    this.harborGuideCueEl = this.helmNavPanelEl.querySelector('#hud-harbor-cue') as HTMLSpanElement;
 
     // --- FPS / PERFORMANCE TELEMETRY ---
     this.telemetryEl = document.createElement('div');
@@ -552,6 +562,58 @@ export class UIManager {
       )}°`;
       this.helmModeBadgeEl.textContent = nav.helmActive ? 'ШТУРВАЛ «МЕРИДИАНА»' : 'ПОД ПАРУСОМ';
     }
+
+    this.updateHarborApproachGuide(nav);
+  }
+
+  private updateHarborApproachGuide(nav: ShipNavigationSnapshot): void {
+    const dist = Math.round(nav.distanceToCalderaMeters);
+    const showGuide = !nav.arrivedAtCaldera && (nav.dockingActive || dist <= 195);
+    this.harborGuideEl.classList.toggle('hidden', !showGuide);
+    if (!showGuide) return;
+
+    this.harborGuideEl.classList.remove('guide-docking', 'guide-warn', 'guide-close');
+
+    if (nav.dockingActive) {
+      this.harborGuideEl.classList.add('guide-docking');
+      this.harborGuideTitleEl.textContent = `АВТОШВАРТОВКА · ${dist} м`;
+      this.harborGuideCueEl.textContent = 'Паруса убираются · подход правым бортом к главному причалу';
+      return;
+    }
+
+    const relDeg = (((nav.bearingToCalderaDeg - nav.compassDeg + 540) % 360) - 180);
+    const steerHint =
+      relDeg > 20 ? ' · возьмите правее' : relDeg < -20 ? ' · возьмите левее' : '';
+
+    if (dist <= 44) {
+      if (!nav.onWatersideOfBerth) {
+        this.harborGuideEl.classList.add('guide-warn');
+        this.harborGuideTitleEl.textContent = `ПРИЧАЛ ПО ДРУГУЮ СТОРОНУ · ${dist} м`;
+        this.harborGuideCueEl.textContent = 'Обойдите каменный пирс с запада — свободный борт со стороны гавани';
+      } else {
+        this.harborGuideEl.classList.add('guide-close');
+        this.harborGuideTitleEl.textContent = `МЕСТО ШВАРТОВКИ ВПЕРЕДИ · ${dist} м`;
+        this.harborGuideCueEl.textContent = `Свободный каменный причал справа (автошвартовка на 22 м)${steerHint}`;
+      }
+      return;
+    }
+
+    if (dist <= 95) {
+      this.harborGuideEl.classList.add('guide-close');
+      this.harborGuideTitleEl.textContent = `ВХОД В ГАВАНЬ · ${dist} м`;
+      if (nav.x < -6) {
+        this.harborGuideCueEl.textContent = 'Держитесь правее красного входного буя — чистый створ на причал';
+      } else if (nav.x > 16) {
+        this.harborGuideCueEl.textContent = 'Возьмите левее к воротам между буями — свободный причал за бастионом';
+      } else {
+        this.harborGuideCueEl.textContent = `Створ открыт · идите между буями к свободному причалу справа${steerHint}`;
+      }
+      return;
+    }
+
+    const brgStr = String(Math.round(nav.bearingToCalderaDeg) % 360).padStart(3, '0');
+    this.harborGuideTitleEl.textContent = `ГЛАВНЫЙ ПРИЧАЛ · ${dist} м`;
+    this.harborGuideCueEl.textContent = `Пеленг ${brgStr}° · вход между красным и изумрудным бастионами${steerHint}`;
   }
 
   private closeAllInternal(): void {

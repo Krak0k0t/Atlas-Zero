@@ -1,6 +1,13 @@
 import * as THREE from 'three';
 import type { ResourceManager } from '../core/ResourceManager';
 import type { GraphicsQualityProfile } from '../core/types';
+import {
+  buildDistantSailingVessel,
+  buildMooredHarborVessel,
+  createHarborVesselMaterials,
+  type HarborVesselClass,
+  type HarborVesselMaterials,
+} from './HarborVessels';
 import type { AtmospherePalette } from './LightingSystem';
 import type { ProceduralTexturePack } from './ProceduralTextures';
 
@@ -93,6 +100,7 @@ export class EnvironmentBuilder {
   private readonly cloudSprites: MistSprite[] = [];
   private readonly birds: BirdAgent[] = [];
   private readonly floatingHarborProps: FloatingHarborProp[] = [];
+  private readonly harborBanners: Array<{ mesh: THREE.Object3D; baseYaw: number; phase: number }> = [];
   private readonly mistMaterials: THREE.MeshBasicMaterial[] = [];
   private readonly cloudMaterials: THREE.MeshBasicMaterial[] = [];
   private lighthouseBeamPivot: THREE.Object3D | null = null;
@@ -166,9 +174,10 @@ export class EnvironmentBuilder {
         metalness: 0.36,
       })
     );
-    this.createAncientCoastalCity(stoneMat, goldRoofMat, verdigrisMat);
-    this.buildHistoricPortCaldera(stoneMat, goldRoofMat, verdigrisMat, textures);
-    this.buildChannelBuoys(goldRoofMat);
+    const vesselMats = createHarborVesselMaterials(resources, textures);
+    this.createAncientCoastalCity(stoneMat, goldRoofMat, verdigrisMat, vesselMats);
+    this.buildHistoricPortCaldera(resources, stoneMat, goldRoofMat, verdigrisMat, textures, vesselMats);
+    this.buildChannelBuoys(resources, goldRoofMat, textures.softMist);
 
     // 5. Sea Mist, Drifting Sky Clouds, Soaring Seabirds & Sunlit Dust Motes
     this.createSeaMist(textures.softMist, initialPalette);
@@ -264,6 +273,7 @@ export class EnvironmentBuilder {
     this.cloudSprites.length = 0;
     this.birds.length = 0;
     this.floatingHarborProps.length = 0;
+    this.harborBanners.length = 0;
     this.mistMaterials.length = 0;
     this.cloudMaterials.length = 0;
   }
@@ -287,6 +297,11 @@ export class EnvironmentBuilder {
       f.group.position.y = f.baseY + Math.sin(elapsed * 1.15 + f.phase) * 0.14;
       f.group.rotation.z = Math.sin(elapsed * 0.92 + f.phase) * f.rollAmp;
       f.group.rotation.x = Math.cos(elapsed * 0.78 + f.phase) * f.rollAmp * 0.6;
+    }
+
+    // Gentle wind sway on arrival pier & harbor entrance signal pennants
+    for (const b of this.harborBanners) {
+      b.mesh.rotation.y = b.baseYaw + Math.sin(elapsed * 2.4 + b.phase) * 0.18;
     }
 
     // Drift sea mist gently & keep facing camera cleanly horizontally
@@ -799,7 +814,8 @@ export class EnvironmentBuilder {
   private createAncientCoastalCity(
     stoneMat: THREE.Material,
     goldRoofMat: THREE.Material,
-    verdigrisMat: THREE.Material
+    verdigrisMat: THREE.Material,
+    vesselMats: HarborVesselMaterials
   ): void {
     const cityGroup = new THREE.Group();
     cityGroup.name = 'AncientCityCaldera';
@@ -1079,76 +1095,180 @@ export class EnvironmentBuilder {
     cityGroup.add(bodyInst, roofInst, winInst);
 
     // --- 6. DISTANT HARBOR SAILING SILHOUETTES in open outer bay (clear of mole & arrival berth) ---
-    this.addDistantVesselSilhouette(cityGroup, -92, -62, 0.55);
-    this.addDistantVesselSilhouette(cityGroup, 76, -82, -0.35);
+    this.addDistantVesselSilhouette(cityGroup, -92, -62, 0.55, vesselMats);
+    this.addDistantVesselSilhouette(cityGroup, 76, -82, -0.35, vesselMats);
 
     this.root.add(cityGroup);
   }
 
-  private addDistantVesselSilhouette(parent: THREE.Group, x: number, z: number, rotY: number): void {
-    const vessel = new THREE.Group();
-    vessel.position.set(x, 0.2, z);
+  private addDistantVesselSilhouette(
+    parent: THREE.Group,
+    x: number,
+    z: number,
+    rotY: number,
+    vesselMats: HarborVesselMaterials
+  ): void {
+    const vessel = buildDistantSailingVessel(vesselMats);
+    vessel.position.set(x, 0.15, z);
     vessel.rotation.y = rotY;
-
-    const hullMat = new THREE.MeshStandardMaterial({ color: '#3b2b1e', roughness: 0.9 });
-    const sailMat = new THREE.MeshStandardMaterial({ color: '#b7ab97', roughness: 0.92, side: THREE.DoubleSide });
-
-    const hull = new THREE.Mesh(new THREE.BoxGeometry(2.6, 1.5, 9.2), hullMat);
-    hull.position.y = 0.6;
-    const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.16, 10.5, 6), hullMat);
-    mast.position.set(0, 5.8, -0.4);
-    const sail = new THREE.Mesh(new THREE.PlaneGeometry(4.4, 5.2), sailMat);
-    sail.position.set(0, 6.8, -0.7);
-    vessel.add(hull, mast, sail);
     parent.add(vessel);
+    this.floatingHarborProps.push({
+      group: vessel,
+      baseY: 0.15,
+      phase: x * 0.11 + z * 0.07,
+      rollAmp: 0.022,
+    });
   }
 
   /**
-   * Task 5: Historic Port Caldera commercial waterfront extending the existing terraced city.
-   * Built from dressed stone quays, timber cargo piers, dockside cranes, arched trade warehouses,
-   * harbor gate walls/towers, and moored merchant brigs around the arrival berth (16, -264).
+   * Task 5 / 5.2: Historic Port Caldera commercial waterfront extending the existing terraced city.
+   * Features a clearly marked dedicated Main Expedition Berth alongside (14.0, -260.3),
+   * dressed stone quays, timber cargo piers, dockside cranes, arched warehouses,
+   * color-signaled harbor gate bastions, and four distinct sculpted wooden sailing vessels.
    */
   private buildHistoricPortCaldera(
+    resources: ResourceManager,
     stoneMat: THREE.Material,
     goldRoofMat: THREE.Material,
     verdigrisMat: THREE.Material,
-    textures: ProceduralTexturePack
+    textures: ProceduralTexturePack,
+    vesselMats: HarborVesselMaterials
   ): void {
     const portGroup = new THREE.Group();
     portGroup.name = 'HistoricPortCaldera';
 
-    const timberMat = new THREE.MeshStandardMaterial({
-      map: textures.darkOak.map,
-      color: '#6b4c32',
-      roughness: 0.86,
-      metalness: 0.04,
-    });
-    const crateMat = new THREE.MeshStandardMaterial({
-      map: textures.crateWood.map,
-      color: '#8f6c44',
-      roughness: 0.88,
-    });
-    const terracottaMat = new THREE.MeshStandardMaterial({
-      color: '#8a4c36',
-      roughness: 0.84,
-      metalness: 0.04,
-    });
-    const ironMat = new THREE.MeshStandardMaterial({
-      color: '#2d3136',
-      roughness: 0.52,
-      metalness: 0.78,
-    });
-    const lanternGlowMat = new THREE.MeshStandardMaterial({
-      color: '#ffe0a0',
-      emissive: '#ff9b36',
-      emissiveIntensity: 2.3,
-      roughness: 0.25,
-    });
-    const sailClothMat = new THREE.MeshStandardMaterial({
-      color: '#c6ba9f',
-      roughness: 0.9,
-      side: THREE.DoubleSide,
-    });
+    const timberMat = resources.registerMaterial(
+      'caldera_port_timber_mat',
+      new THREE.MeshStandardMaterial({
+        map: textures.darkOak.map,
+        color: '#6b4c32',
+        roughness: 0.86,
+        metalness: 0.04,
+      })
+    );
+    const berthDeckMat = resources.registerMaterial(
+      'caldera_berth_deck_mat',
+      new THREE.MeshStandardMaterial({
+        map: textures.deckPlanks.map,
+        bumpMap: textures.deckPlanks.bumpMap,
+        bumpScale: 0.04,
+        color: '#b59467',
+        roughness: 0.82,
+        metalness: 0.03,
+      })
+    );
+    const crateMat = resources.registerMaterial(
+      'caldera_port_crate_mat',
+      new THREE.MeshStandardMaterial({
+        map: textures.crateWood.map,
+        color: '#8f6c44',
+        roughness: 0.88,
+      })
+    );
+    const ropeMat = resources.registerMaterial(
+      'caldera_port_rope_mat',
+      new THREE.MeshStandardMaterial({
+        map: textures.rope.map,
+        color: '#c2ab82',
+        roughness: 0.94,
+      })
+    );
+    const terracottaMat = resources.registerMaterial(
+      'caldera_port_terracotta_mat',
+      new THREE.MeshStandardMaterial({
+        color: '#8a4c36',
+        roughness: 0.84,
+        metalness: 0.04,
+      })
+    );
+    const ironMat = resources.registerMaterial(
+      'caldera_port_iron_mat',
+      new THREE.MeshStandardMaterial({
+        color: '#2d3136',
+        roughness: 0.52,
+        metalness: 0.78,
+      })
+    );
+    const lanternGlowMat = resources.registerMaterial(
+      'caldera_port_lantern_mat',
+      new THREE.MeshStandardMaterial({
+        color: '#ffe0a0',
+        emissive: '#ff9b36',
+        emissiveIntensity: 2.3,
+        roughness: 0.25,
+      })
+    );
+    const portSignalRedMat = resources.registerMaterial(
+      'caldera_signal_red_mat',
+      new THREE.MeshStandardMaterial({
+        color: '#ff9c8a',
+        emissive: '#e03e2d',
+        emissiveIntensity: 2.7,
+        roughness: 0.2,
+      })
+    );
+    const stbdSignalEmeraldMat = resources.registerMaterial(
+      'caldera_signal_emerald_mat',
+      new THREE.MeshStandardMaterial({
+        color: '#a8ffe0',
+        emissive: '#22c78e',
+        emissiveIntensity: 2.6,
+        roughness: 0.2,
+      })
+    );
+    const berthBannerMat = resources.registerMaterial(
+      'caldera_berth_banner_mat',
+      new THREE.MeshStandardMaterial({
+        color: '#8e2820',
+        emissive: '#2a0906',
+        roughness: 0.82,
+        side: THREE.DoubleSide,
+      })
+    );
+    const emeraldBannerMat = resources.registerMaterial(
+      'caldera_emerald_banner_mat',
+      new THREE.MeshStandardMaterial({
+        color: '#2c685c',
+        emissive: '#091f1b',
+        roughness: 0.82,
+        side: THREE.DoubleSide,
+      })
+    );
+    const haloAmberMat = resources.registerMaterial(
+      'caldera_halo_amber_mat',
+      new THREE.SpriteMaterial({
+        map: textures.softMist,
+        color: '#ffcf76',
+        transparent: true,
+        opacity: 0.42,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      })
+    );
+    const haloEmeraldMat = resources.registerMaterial(
+      'caldera_halo_emerald_mat',
+      new THREE.SpriteMaterial({
+        map: textures.softMist,
+        color: '#4cf0b8',
+        transparent: true,
+        opacity: 0.42,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      })
+    );
+
+    const buildTaperedPennantGeo = (len: number, height: number): THREE.BufferGeometry => {
+      const geo = new THREE.PlaneGeometry(len, height, 6, 1);
+      geo.translate(len * 0.5, 0, 0);
+      const pos = geo.attributes.position as THREE.BufferAttribute;
+      for (let i = 0; i < pos.count; i++) {
+        const u = pos.getX(i) / len;
+        pos.setY(i, pos.getY(i) * (1 - 0.88 * u));
+        pos.setZ(i, Math.sin(u * Math.PI * 1.5) * 0.08 * u);
+      }
+      geo.computeVertexNormals();
+      return geo;
+    };
 
     // 1. Main Dressed-Stone Commercial Quay & Waterfront Esplanade cleanly behind arrival berth (14.0, -260.3)
     const mainQuay = new THREE.Mesh(new THREE.BoxGeometry(56, 5.2, 15), stoneMat);
@@ -1157,7 +1277,7 @@ export class EnvironmentBuilder {
     mainQuay.receiveShadow = true;
     portGroup.add(mainQuay);
 
-    // Arrival berth dressed-stone pier grouped with pier-local bollards & lanterns so alignment is exact
+    // Dedicated Main Expedition Arrival Pier grouped in local coordinates for exact berth alignment
     const arrivalPierGroup = new THREE.Group();
     arrivalPierGroup.position.set(24.9, 0, -258.4);
     arrivalPierGroup.rotation.y = -0.34;
@@ -1167,24 +1287,112 @@ export class EnvironmentBuilder {
     arrivalPier.receiveShadow = true;
     arrivalPierGroup.add(arrivalPier);
 
-    // Iron mooring bollards aligned precisely along the waterside (-X) stone coping
+    // Distinctive timber-planked promenade walkway & brass-trimmed coping marking the dedicated Meridian berth
+    const berthWalkway = new THREE.Mesh(new THREE.BoxGeometry(3.1, 0.14, 25.4), berthDeckMat);
+    berthWalkway.position.set(-2.35, 3.35, 0);
+    berthWalkway.receiveShadow = true;
+    const brassEdgeCurb = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.18, 26.8), goldRoofMat);
+    brassEdgeCurb.position.set(-4.72, 3.36, 0);
+    // Continuous oak rubbing strake beam along the waterside berthing wall
+    const rubbingBeam = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.34, 26.6), timberMat);
+    rubbingBeam.position.set(-5.02, 2.75, 0);
+    arrivalPierGroup.add(berthWalkway, brassEdgeCurb, rubbingBeam);
+
+    // Instanced heavy oak dock fender pilings along the free waterside (-X) face (1 draw call)
+    const fenderCount = 11;
+    const fenderGeo = new THREE.CylinderGeometry(0.18, 0.22, 4.4, 7);
+    const fenderInst = new THREE.InstancedMesh(fenderGeo, timberMat, fenderCount);
+    const tmpObj = new THREE.Object3D();
+    for (let i = 0; i < fenderCount; i++) {
+      const lz = -12.5 + i * 2.5;
+      tmpObj.position.set(-5.02, 1.35, lz);
+      tmpObj.rotation.set(0, 0, 0);
+      tmpObj.scale.set(1, 1, 1);
+      tmpObj.updateMatrix();
+      fenderInst.setMatrixAt(i, tmpObj.matrix);
+    }
+    fenderInst.instanceMatrix.needsUpdate = true;
+    arrivalPierGroup.add(fenderInst);
+
+    // Instanced iron mooring bollards + coiled hemp mooring hawsers along the waterside coping (2 draw calls)
+    const bollardInst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.28, 0.34, 0.95, 8), ironMat, 5);
+    const hawserInst = new THREE.InstancedMesh(new THREE.TorusGeometry(0.42, 0.09, 7, 14), ropeMat, 5);
     for (let i = 0; i < 5; i++) {
       const lz = (i - 2) * 5.2;
-      const bollard = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.34, 0.95, 8), ironMat);
-      bollard.position.set(-4.15, 3.65, lz);
-      arrivalPierGroup.add(bollard);
-    }
+      tmpObj.position.set(-4.15, 3.65, lz);
+      tmpObj.rotation.set(0, 0, 0);
+      tmpObj.scale.set(1, 1, 1);
+      tmpObj.updateMatrix();
+      bollardInst.setMatrixAt(i, tmpObj.matrix);
 
-    // Warm arrival pier gate lanterns marking the Port Caldera berthing slip clearly from open sea
-    for (const [lx, lz] of [
-      [-3.7, 11.4],
-      [-3.7, -11.0],
+      tmpObj.position.set(-3.28, 3.45, lz + 0.45);
+      tmpObj.rotation.set(Math.PI * 0.5, 0, 0);
+      tmpObj.updateMatrix();
+      hawserInst.setMatrixAt(i, tmpObj.matrix);
+    }
+    bollardInst.instanceMatrix.needsUpdate = true;
+    hawserInst.instanceMatrix.needsUpdate = true;
+    arrivalPierGroup.add(bollardInst, hawserInst);
+
+    // Disembarkation boarding steps & oak gangway landing stage on the mid-pier waterside edge
+    const gangwayLanding = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.24, 4.6), berthDeckMat);
+    gangwayLanding.position.set(-5.3, 2.05, 1.8);
+    gangwayLanding.receiveShadow = true;
+    arrivalPierGroup.add(gangwayLanding);
+
+    const stepInst = new THREE.InstancedMesh(new THREE.BoxGeometry(1.0, 0.16, 0.62), berthDeckMat, 5);
+    for (let s = 0; s < 5; s++) {
+      tmpObj.position.set(-5.25, 2.24 + s * 0.23, -0.35 - s * 0.52);
+      tmpObj.rotation.set(0, 0, 0);
+      tmpObj.scale.set(1, 1, 1);
+      tmpObj.updateMatrix();
+      stepInst.setMatrixAt(s, tmpObj.matrix);
+    }
+    stepInst.instanceMatrix.needsUpdate = true;
+    arrivalPierGroup.add(stepInst);
+
+    // Oak gangway handrail & warm brass boarding-gate arch welcoming the Meridian
+    for (const rz of [-0.4, 4.0]) {
+      const archPost = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.14, 3.2, 8), timberMat);
+      archPost.position.set(-3.75, 4.9, rz);
+      arrivalPierGroup.add(archPost);
+    }
+    const archBeam = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.28, 4.9), timberMat);
+    archBeam.position.set(-3.75, 6.45, 1.8);
+    const archPlaque = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.44, 2.1), goldRoofMat);
+    archPlaque.position.set(-3.78, 6.45, 1.8);
+    const archLamp = new THREE.Mesh(new THREE.SphereGeometry(0.32, 8, 8), lanternGlowMat);
+    archLamp.position.set(-3.75, 5.95, 1.8);
+    arrivalPierGroup.add(archBeam, archPlaque, archLamp);
+
+    // Tall distinctive Berth Signal Beacons & fluttering expedition pennants at seaward & landward ends
+    for (const [lx, lz, isSeaward, phase] of [
+      [-3.85, 12.2, true, 0.4],
+      [-3.85, -12.0, false, 2.2],
     ] as const) {
-      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.19, 4.6, 8), timberMat);
-      post.position.set(lx, 5.4, lz);
-      const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.45, 8, 8), lanternGlowMat);
-      lamp.position.set(lx, 7.85, lz);
-      arrivalPierGroup.add(post, lamp);
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.2, 6.2, 8), timberMat);
+      post.position.set(lx, 6.2, lz);
+      const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.26, 0.35, 8), goldRoofMat);
+      collar.position.set(lx, 9.2, lz);
+      const lamp = new THREE.Mesh(
+        new THREE.SphereGeometry(0.54, 10, 8),
+        isSeaward ? stbdSignalEmeraldMat : lanternGlowMat
+      );
+      lamp.position.set(lx, 9.65, lz);
+      const halo = new THREE.Sprite(isSeaward ? haloEmeraldMat : haloAmberMat);
+      halo.position.set(lx, 9.65, lz);
+      halo.scale.set(4.2, 4.2, 1);
+      arrivalPierGroup.add(post, collar, lamp, halo);
+
+      // Fluttering tapered nautical harbor berth signal pennant
+      const banner = new THREE.Mesh(
+        buildTaperedPennantGeo(1.7, 0.42),
+        isSeaward ? emeraldBannerMat : berthBannerMat
+      );
+      banner.position.set(lx, 8.55, lz);
+      banner.rotation.y = 0.4;
+      arrivalPierGroup.add(banner);
+      this.harborBanners.push({ mesh: banner, baseYaw: 0.4, phase });
     }
     portGroup.add(arrivalPierGroup);
 
@@ -1250,7 +1458,8 @@ export class EnvironmentBuilder {
       crane.add(base, mast, jib, strut, rope, slingCrate);
       portGroup.add(crane);
     };
-    buildHarborCrane(27.0, 3.2, -259.5, -1.9);
+    // Keep arrival-pier crane well back on the east half, angled back toward the stone quay warehouses
+    buildHarborCrane(28.0, 3.2, -264.2, -2.95);
     buildHarborCrane(45.5, 3.4, -275.5, -0.3);
     buildHarborCrane(61.5, 3.4, -280.0, 0.1);
 
@@ -1281,13 +1490,20 @@ export class EnvironmentBuilder {
       portGroup.add(wh);
     }
 
-    // 5. Harbor Defense Seawall Mole & Twin Entrance Bastion Watchtowers framing outer harbor approach
+    // 5. Harbor Defense Seawall Mole & Twin Entrance Bastion Watchtowers with Port/Starboard Signal Lights
     const moleWall = new THREE.Mesh(new THREE.BoxGeometry(36, 5.4, 6.2), stoneMat);
     moleWall.position.set(-28, 1.6, -246);
     moleWall.rotation.y = -0.35;
     portGroup.add(moleWall);
 
-    const buildHarborGateTower = (tx: number, tz: number, domeMat: THREE.Material) => {
+    const buildHarborGateTower = (
+      tx: number,
+      tz: number,
+      domeMat: THREE.Material,
+      signalMat: THREE.Material,
+      flagMat: THREE.Material,
+      phase: number
+    ) => {
       const tower = new THREE.Group();
       tower.position.set(tx, 0, tz);
       const plinth = new THREE.Mesh(new THREE.CylinderGeometry(5.6, 6.8, 5.5, 10), stoneMat);
@@ -1296,96 +1512,179 @@ export class EnvironmentBuilder {
       shaft.position.y = 11.8;
       const parapet = new THREE.Mesh(new THREE.CylinderGeometry(4.9, 4.2, 2.2, 10), stoneMat);
       parapet.position.y = 19.6;
-      const beacon = new THREE.Mesh(new THREE.CylinderGeometry(2.4, 2.4, 3.0, 10), lanternGlowMat);
+      const beacon = new THREE.Mesh(new THREE.CylinderGeometry(2.4, 2.4, 3.0, 10), signalMat);
       beacon.position.y = 22.0;
       const cap = new THREE.Mesh(new THREE.ConeGeometry(3.5, 5.6, 10), domeMat);
       cap.position.y = 26.2;
-      tower.add(plinth, shaft, parapet, beacon, cap);
+      // Harbor entrance banner mast at top of bastion
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.14, 5.4, 6), timberMat);
+      pole.position.y = 30.8;
+      const flag = new THREE.Mesh(buildTaperedPennantGeo(3.6, 0.88), flagMat);
+      flag.position.set(0, 32.6, 0);
+      flag.rotation.y = 0.5;
+      this.harborBanners.push({ mesh: flag, baseYaw: 0.5, phase });
+      tower.add(plinth, shaft, parapet, beacon, cap, pole, flag);
       portGroup.add(tower);
     };
-    buildHarborGateTower(-18, -241, verdigrisMat);  // Western mole bastion
-    buildHarborGateTower(30.5, -241, goldRoofMat);  // Eastern harbor quay bastion
+    buildHarborGateTower(-18, -241, verdigrisMat, portSignalRedMat, berthBannerMat, 0.8);   // Western port-hand bastion (red beacon)
+    buildHarborGateTower(30.5, -241, goldRoofMat, stbdSignalEmeraldMat, emeraldBannerMat, 2.6); // Eastern starboard-hand bastion (emerald beacon)
 
-    // 6. Four Detailed Moored Merchant Ships bobbing gently in clear slips inside Port Caldera's basin
-    const mooredSpecs: Array<[number, number, number, number]> = [
-      [38.8, -261.5, 0.22, 0.2],
-      [52.8, -262.0, 0.26, 1.4],
-      [69.5, -267.0, 0.30, 2.7],
-      [-6.0, -267.0, -0.65, 3.9],
+    // 6. Four Distinct Sculpted Wooden Sailing Ships moored across Port Caldera (leaving the Main Berth basin wide open!)
+    const mooredSpecs: Array<{
+      kind: HarborVesselClass;
+      x: number;
+      z: number;
+      rotY: number;
+      phase: number;
+      rollAmp: number;
+    }> = [
+      { kind: 'trade_carrack', x: 39.0, z: -259.5, rotY: 0.22, phase: 0.2, rollAmp: 0.022 },
+      { kind: 'coastal_brigantine', x: 52.5, z: -260.0, rotY: 0.26, phase: 1.4, rollAmp: 0.025 },
+      { kind: 'lateen_felucca', x: 69.6, z: -267.0, rotY: 0.30, phase: 2.7, rollAmp: 0.028 },
+      { kind: 'harbor_sloop', x: -14.5, z: -260.5, rotY: -0.35, phase: 3.9, rollAmp: 0.032 },
     ];
-    for (const [mx, mz, ry, phase] of mooredSpecs) {
-      const ship = new THREE.Group();
-      ship.position.set(mx, 0.3, mz);
-      ship.rotation.y = ry;
-
-      const hull = new THREE.Mesh(new THREE.BoxGeometry(4.2, 2.4, 15.5), timberMat);
-      hull.position.y = 0.9;
-      const bow = new THREE.Mesh(new THREE.ConeGeometry(2.5, 4.2, 4), timberMat);
-      bow.rotation.x = -Math.PI * 0.5;
-      bow.rotation.z = Math.PI * 0.25;
-      bow.position.set(0, 1.0, -9.2);
-      const cabin = new THREE.Mesh(new THREE.BoxGeometry(3.8, 1.6, 4.2), timberMat);
-      cabin.position.set(0, 2.6, 5.2);
-      ship.add(hull, bow, cabin);
-
-      for (const [mzOff, mH] of [
-        [-2.8, 15.5],
-        [2.2, 13.0],
-      ] as const) {
-        const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.24, mH, 8), timberMat);
-        mast.position.set(0, mH * 0.5 + 1.4, mzOff);
-        const yard1 = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.1, 6.8, 6), timberMat);
-        yard1.rotation.z = Math.PI * 0.5;
-        yard1.position.set(0, mH * 0.55 + 1.4, mzOff - 0.15);
-        const furled = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.24, 6.1, 8), sailClothMat);
-        furled.rotation.z = Math.PI * 0.5;
-        furled.position.set(0, mH * 0.55 + 1.15, mzOff - 0.18);
-        ship.add(mast, yard1, furled);
-      }
-
-      const sternLamp = new THREE.Mesh(new THREE.SphereGeometry(0.32, 8, 8), lanternGlowMat);
-      sternLamp.position.set(0, 3.9, 7.45);
-      ship.add(sternLamp);
-
+    for (const s of mooredSpecs) {
+      const ship = buildMooredHarborVessel(s.kind, vesselMats);
+      ship.position.set(s.x, -0.12, s.z);
+      ship.rotation.y = s.rotY;
       portGroup.add(ship);
-      this.floatingHarborProps.push({ group: ship, baseY: 0.3, phase, rollAmp: 0.025 });
+      this.floatingHarborProps.push({
+        group: ship,
+        baseY: -0.12,
+        phase: s.phase,
+        rollAmp: s.rollAmp,
+      });
     }
 
     this.root.add(portGroup);
   }
 
   /**
-   * Illuminated wooden & brass maritime channel marker buoys along the fairway to Port Caldera.
+   * Illuminated wooden & brass maritime channel marker buoys along the fairway to Port Caldera,
+   * plus a lateral Port (red) / Starboard (emerald) Harbor Entrance Gate framing the direct approach corridor.
    */
-  private buildChannelBuoys(brassMat: THREE.Material): void {
+  private buildChannelBuoys(
+    resources: ResourceManager,
+    brassMat: THREE.Material,
+    softMistTex: THREE.CanvasTexture
+  ): void {
     const buoyCoords: Array<[number, number, number]> = [
       [-22, -96, 0.0],  // Waypoint 1: Morven Channel
       [-24, -188, 1.9], // Waypoint 2: Western Lighthouse Narrows
       [-4, -238, 3.6],  // Waypoint 3: Caldera Harbor Approach
     ];
 
-    const buoyBodyMat = new THREE.MeshStandardMaterial({ color: '#7d2820', roughness: 0.78 });
-    const glowMat = new THREE.MeshStandardMaterial({
-      color: '#ffe5a8',
-      emissive: '#ffaa38',
-      emissiveIntensity: 2.8,
-      roughness: 0.2,
-    });
+    const buoyBodyMat = resources.registerMaterial(
+      'eydor_buoy_body_mat',
+      new THREE.MeshStandardMaterial({ color: '#7d2820', roughness: 0.78 })
+    );
+    const gateStbdBodyMat = resources.registerMaterial(
+      'eydor_gate_stbd_body_mat',
+      new THREE.MeshStandardMaterial({ color: '#2b6a5d', roughness: 0.74 })
+    );
+    const glowMat = resources.registerMaterial(
+      'eydor_buoy_amber_glow',
+      new THREE.MeshStandardMaterial({
+        color: '#ffe5a8',
+        emissive: '#ffaa38',
+        emissiveIntensity: 2.8,
+        roughness: 0.2,
+      })
+    );
+    const gateRedGlowMat = resources.registerMaterial(
+      'eydor_gate_red_glow',
+      new THREE.MeshStandardMaterial({
+        color: '#ff9d8f',
+        emissive: '#e63c2b',
+        emissiveIntensity: 3.0,
+        roughness: 0.2,
+      })
+    );
+    const gateEmeraldGlowMat = resources.registerMaterial(
+      'eydor_gate_emerald_glow',
+      new THREE.MeshStandardMaterial({
+        color: '#b0ffe4',
+        emissive: '#22d195',
+        emissiveIntensity: 3.0,
+        roughness: 0.2,
+      })
+    );
+    const gateHaloRedMat = resources.registerMaterial(
+      'eydor_gate_halo_red',
+      new THREE.SpriteMaterial({
+        map: softMistTex,
+        color: '#ff6c54',
+        transparent: true,
+        opacity: 0.48,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      })
+    );
+    const gateHaloEmeraldMat = resources.registerMaterial(
+      'eydor_gate_halo_emerald',
+      new THREE.SpriteMaterial({
+        map: softMistTex,
+        color: '#4cf0b8',
+        transparent: true,
+        opacity: 0.48,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      })
+    );
+
+    const baseGeo = new THREE.CylinderGeometry(1.15, 0.85, 1.1, 10);
+    const cageGeo = new THREE.CylinderGeometry(0.25, 0.72, 2.8, 6, 1, true);
+    const lampGeo = new THREE.SphereGeometry(0.42, 10, 8);
 
     for (const [bx, bz, phase] of buoyCoords) {
       const buoy = new THREE.Group();
       buoy.position.set(bx, 0.1, bz);
 
-      const floatBase = new THREE.Mesh(new THREE.CylinderGeometry(1.15, 0.85, 1.1, 10), buoyBodyMat);
+      const floatBase = new THREE.Mesh(baseGeo, buoyBodyMat);
       floatBase.position.y = 0.2;
-      const cage = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 0.72, 2.8, 6, 1, true), brassMat);
+      const cage = new THREE.Mesh(cageGeo, brassMat);
       cage.position.y = 2.0;
-      const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.42, 10, 8), glowMat);
+      const lamp = new THREE.Mesh(lampGeo, glowMat);
       lamp.position.y = 3.6;
       buoy.add(floatBase, cage, lamp);
 
       this.root.add(buoy);
       this.floatingHarborProps.push({ group: buoy, baseY: 0.1, phase, rollAmp: 0.085 });
+    }
+
+    // Dedicated Port Caldera Harbor Entrance Gate Buoys (22.5m wide corridor aligned 0.8 deg to Main Berth!)
+    const gateSpecs: Array<{
+      x: number;
+      z: number;
+      phase: number;
+      body: THREE.Material;
+      glow: THREE.Material;
+      halo: THREE.SpriteMaterial;
+    }> = [
+      { x: -8.5, z: -224.0, phase: 0.9, body: buoyBodyMat, glow: gateRedGlowMat, halo: gateHaloRedMat },
+      { x: 13.5, z: -228.5, phase: 2.7, body: gateStbdBodyMat, glow: gateEmeraldGlowMat, halo: gateHaloEmeraldMat },
+    ];
+    for (const g of gateSpecs) {
+      const gateBuoy = new THREE.Group();
+      gateBuoy.position.set(g.x, 0.15, g.z);
+      const floatBase = new THREE.Mesh(baseGeo, g.body);
+      floatBase.position.y = 0.25;
+      floatBase.scale.set(1.18, 1.15, 1.18);
+      const band = new THREE.Mesh(new THREE.CylinderGeometry(1.38, 1.38, 0.22, 10), brassMat);
+      band.position.y = 0.52;
+      const cage = new THREE.Mesh(cageGeo, brassMat);
+      cage.position.y = 2.35;
+      cage.scale.set(1.12, 1.2, 1.12);
+      const lamp = new THREE.Mesh(lampGeo, g.glow);
+      lamp.position.y = 4.2;
+      lamp.scale.setScalar(1.22);
+      const halo = new THREE.Sprite(g.halo);
+      halo.position.y = 4.2;
+      halo.scale.set(3.4, 3.4, 1);
+      gateBuoy.add(floatBase, band, cage, lamp, halo);
+
+      this.root.add(gateBuoy);
+      this.floatingHarborProps.push({ group: gateBuoy, baseY: 0.15, phase: g.phase, rollAmp: 0.075 });
     }
   }
 
