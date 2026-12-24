@@ -16,7 +16,22 @@ export class AudioManager {
   private readonly unsubs: Array<() => void> = [];
   private readonly activeNodes: AudioNode[] = [];
   private readonly stoppableSources: AudioScheduledSourceNode[] = [];
-  private creakIntervalId: number | null = null;
+  private creakTimeoutId: number | null = null;
+  private splashTimeoutId: number | null = null;
+  private harborBellTimeoutId: number | null = null;
+
+  // Dynamic maritime audio filter & gain handles
+  private oceanFilter: BiquadFilterNode | null = null;
+  private oceanLevel: GainNode | null = null;
+  private windFilter: BiquadFilterNode | null = null;
+  private windLevel: GainNode | null = null;
+  private hullRushFilter: BiquadFilterNode | null = null;
+  private hullRushLevel: GainNode | null = null;
+  private noiseBuffer: AudioBuffer | null = null;
+  private maritimeSpeedNorm = 0;
+  private maritimeWindScale = 1.0;
+  private maritimeTurnStress = 0;
+  private maritimeHarborProx = 0;
 
   constructor(bus: EventBus, initialVolume: number) {
     this.volume = initialVolume;
@@ -59,13 +74,9 @@ export class AudioManager {
       this.ambientGain.connect(this.masterGain);
 
       this.setupOceanAndWind(this.ctx, this.ambientGain);
-      this.creakIntervalId = window.setInterval(() => {
-        if (!this.disposed && !this.paused && !document.hidden && this.volume > 0.04) {
-          if (Math.random() < 0.65) {
-            this.playEffect('creak');
-          }
-        }
-      }, 7800);
+      this.scheduleOrganicCreak();
+      this.scheduleOrganicSplash();
+      this.scheduleHarborAmbience();
       this.initialized = true;
       this.applyGain();
     } catch {
@@ -105,6 +116,7 @@ export class AudioManager {
     }
 
     // Layer 1: Rolling ocean surf
+    this.noiseBuffer = noiseBuffer;
     const oceanSource = ctx.createBufferSource();
     oceanSource.buffer = noiseBuffer;
     oceanSource.loop = true;
@@ -128,7 +140,7 @@ export class AudioManager {
     oceanFilter.connect(oceanLevel);
     oceanLevel.connect(destination);
 
-    // Layer 2: High rigging coastal breeze
+    // Layer 2: High rigging & canvas sail wind
     const windSource = ctx.createBufferSource();
     windSource.buffer = noiseBuffer;
     windSource.loop = true;
@@ -152,12 +164,36 @@ export class AudioManager {
     windFilter.connect(windLevel);
     windLevel.connect(destination);
 
+    // Layer 3: Bow-wave water rush along the oak hull (scales smoothly with ship headway!)
+    const hullSource = ctx.createBufferSource();
+    hullSource.buffer = noiseBuffer;
+    hullSource.loop = true;
+
+    const hullFilter = ctx.createBiquadFilter();
+    hullFilter.type = 'bandpass';
+    hullFilter.frequency.value = 520;
+    hullFilter.Q.value = 0.9;
+
+    const hullLevel = ctx.createGain();
+    hullLevel.gain.value = 0.001;
+    hullSource.connect(hullFilter);
+    hullFilter.connect(hullLevel);
+    hullLevel.connect(destination);
+
+    this.oceanFilter = oceanFilter;
+    this.oceanLevel = oceanLevel;
+    this.windFilter = windFilter;
+    this.windLevel = windLevel;
+    this.hullRushFilter = hullFilter;
+    this.hullRushLevel = hullLevel;
+
     oceanSource.start();
     waveLfo.start();
     windSource.start();
     windLfo.start();
+    hullSource.start();
 
-    this.stoppableSources.push(oceanSource, waveLfo, windSource, windLfo);
+    this.stoppableSources.push(oceanSource, waveLfo, windSource, windLfo, hullSource);
     this.activeNodes.push(
       oceanSource,
       oceanFilter,
@@ -168,8 +204,137 @@ export class AudioManager {
       windFilter,
       windLfo,
       windLfoGain,
-      windLevel
+      windLevel,
+      hullSource,
+      hullFilter,
+      hullLevel
     );
+  }
+
+  /**
+   * Continuously adapts ocean surf, bow water rush, sail wind, and harbor calm with smooth ramps.
+   */
+  public updateMaritimeAtmosphere(
+    speedNorm: number,
+    windScale: number,
+    sailTrim: number,
+    turnStress: number,
+    harborProximity: number
+  ): void {
+    this.maritimeSpeedNorm = Math.max(0, Math.min(1, speedNorm));
+    this.maritimeWindScale = Math.max(0.4, Math.min(1.8, windScale));
+    this.maritimeTurnStress = Math.max(0, Math.min(1, turnStress));
+    this.maritimeHarborProx = Math.max(0, Math.min(1, harborProximity));
+
+    if (!this.ctx || !this.initialized) return;
+    const now = this.ctx.currentTime;
+    const calmHarbor = 1 - this.maritimeHarborProx * 0.42;
+
+    if (this.oceanLevel && this.oceanFilter) {
+      const targetOceanGain = (0.48 + this.maritimeWindScale * 0.14) * calmHarbor;
+      const targetOceanFreq = (280 + this.maritimeWindScale * 130) * calmHarbor;
+      this.oceanLevel.gain.setTargetAtTime(targetOceanGain, now, 0.35);
+      this.oceanFilter.frequency.setTargetAtTime(targetOceanFreq, now, 0.35);
+    }
+
+    if (this.windLevel && this.windFilter) {
+      const sailLoad = 0.45 + Math.max(0, Math.min(1, sailTrim)) * 0.85;
+      const targetWindGain = (0.1 + this.maritimeWindScale * 0.15 * sailLoad) * calmHarbor;
+      const targetWindFreq = 520 + this.maritimeWindScale * 260 + sailTrim * 180;
+      this.windLevel.gain.setTargetAtTime(targetWindGain, now, 0.3);
+      this.windFilter.frequency.setTargetAtTime(targetWindFreq, now, 0.3);
+    }
+
+    if (this.hullRushLevel && this.hullRushFilter) {
+      const targetRushGain = 0.001 + Math.pow(this.maritimeSpeedNorm, 1.2) * 0.42;
+      const targetRushFreq = 420 + this.maritimeSpeedNorm * 680;
+      this.hullRushLevel.gain.setTargetAtTime(targetRushGain, now, 0.25);
+      this.hullRushFilter.frequency.setTargetAtTime(targetRushFreq, now, 0.25);
+    }
+  }
+
+  private scheduleOrganicCreak(): void {
+    if (this.disposed) return;
+    const delayMs = 4800 + Math.random() * 5200 - this.maritimeTurnStress * 1800;
+    this.creakTimeoutId = window.setTimeout(() => {
+      if (!this.disposed && !this.paused && !document.hidden && this.volume > 0.04) {
+        if (Math.random() < 0.55 + this.maritimeTurnStress * 0.35 + this.maritimeSpeedNorm * 0.15) {
+          this.playEffect('creak');
+        }
+      }
+      this.scheduleOrganicCreak();
+    }, Math.max(2200, delayMs));
+  }
+
+  private scheduleOrganicSplash(): void {
+    if (this.disposed) return;
+    const delayMs = 2600 + Math.random() * 3400 - this.maritimeSpeedNorm * 1100;
+    this.splashTimeoutId = window.setTimeout(() => {
+      if (!this.disposed && !this.paused && !document.hidden && this.volume > 0.04) {
+        if (this.maritimeSpeedNorm > 0.18 || this.maritimeWindScale > 1.1) {
+          this.playHullWaveSplash();
+        }
+      }
+      this.scheduleOrganicSplash();
+    }, Math.max(1300, delayMs));
+  }
+
+  private scheduleHarborAmbience(): void {
+    if (this.disposed) return;
+    const delayMs = 6800 + Math.random() * 5800;
+    this.harborBellTimeoutId = window.setTimeout(() => {
+      if (!this.disposed && !this.paused && !document.hidden && this.volume > 0.04 && this.maritimeHarborProx > 0.42) {
+        this.playDistantHarborBell(this.maritimeHarborProx);
+      }
+      this.scheduleHarborAmbience();
+    }, delayMs);
+  }
+
+  private playHullWaveSplash(): void {
+    if (!this.ctx || !this.ambientGain || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(720 + Math.random() * 420, now);
+    filter.frequency.exponentialRampToValueAtTime(280, now + 0.72);
+    filter.Q.value = 1.1;
+    const g = this.ctx.createGain();
+    const peak = (0.045 + this.maritimeSpeedNorm * 0.12) * (1 - this.maritimeHarborProx * 0.45);
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.exponentialRampToValueAtTime(Math.max(0.001, peak), now + 0.12);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.85);
+    src.connect(filter);
+    filter.connect(g);
+    g.connect(this.ambientGain);
+    src.start(now, Math.random() * 2.5, 0.9);
+  }
+
+  private playDistantHarborBell(proximity: number): void {
+    if (!this.ctx || !this.ambientGain) return;
+    const now = this.ctx.currentTime;
+    const baseGain = 0.025 + proximity * 0.045;
+    for (const [freq, ratio] of [
+      [392, 1.0],
+      [788, 0.45],
+    ] as const) {
+      const osc = this.ctx.createOscillator();
+      const filter = this.ctx.createBiquadFilter();
+      const g = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq + (Math.random() - 0.5) * 4, now);
+      filter.type = 'lowpass';
+      filter.frequency.value = 900;
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.exponentialRampToValueAtTime(baseGain * ratio, now + 0.03);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 2.4);
+      osc.connect(filter);
+      filter.connect(g);
+      g.connect(this.ambientGain);
+      osc.start(now);
+      osc.stop(now + 2.5);
+    }
   }
 
   public playEffect(effect: 'bell' | 'parchment' | 'click' | 'footstep' | 'spyglass' | 'creak'): void {
@@ -275,9 +440,17 @@ export class AudioManager {
   public dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
-    if (this.creakIntervalId !== null) {
-      window.clearInterval(this.creakIntervalId);
-      this.creakIntervalId = null;
+    if (this.creakTimeoutId !== null) {
+      window.clearTimeout(this.creakTimeoutId);
+      this.creakTimeoutId = null;
+    }
+    if (this.splashTimeoutId !== null) {
+      window.clearTimeout(this.splashTimeoutId);
+      this.splashTimeoutId = null;
+    }
+    if (this.harborBellTimeoutId !== null) {
+      window.clearTimeout(this.harborBellTimeoutId);
+      this.harborBellTimeoutId = null;
     }
     for (const unsub of this.unsubs) unsub();
     this.unsubs.length = 0;

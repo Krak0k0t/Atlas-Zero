@@ -41,6 +41,14 @@ export class CameraController {
   private spyglassYaw = -0.22;
   private spyglassPitch = 0.08;
 
+  // Sailing Helm Camera state (cinematic over-stern chase/orbit camera when steering the Meridian)
+  private sailingHelmActive = false;
+  private sailingYawOffset = 0;
+  private sailingPitch = 0.24;
+  private sailingTargetDist = 14.5;
+  private sailingCurrentDist = 14.5;
+  private readonly tmpShipWorld = new THREE.Vector3();
+
   // Pre-allocated scratch vectors (ZERO per-frame heap allocations in update loop)
   private readonly smoothedTarget = new THREE.Vector3();
   private readonly desiredCameraPos = new THREE.Vector3();
@@ -104,8 +112,33 @@ export class CameraController {
 
   /** Compass heading in degrees (0 = North/-Z, 90 = East/+X, 180 = South/+Z, 270 = West/-X) */
   public getCompassDegrees(): number {
-    const yaw = this.spyglassActive ? this.spyglassYaw : this.currentYaw;
+    if (this.sailingHelmActive) {
+      const yaw = this.ship.root.rotation.y;
+      return (((-THREE.MathUtils.radToDeg(yaw)) % 360) + 360) % 360;
+    }
+    const yaw = this.spyglassActive ? this.spyglassYaw + this.ship.root.rotation.y : this.currentYaw;
     return (((-THREE.MathUtils.radToDeg(yaw)) % 360) + 360) % 360;
+  }
+
+  public isSailingHelmActive(): boolean {
+    return this.sailingHelmActive;
+  }
+
+  public setSailingHelmMode(active: boolean): void {
+    if (this.sailingHelmActive === active) return;
+    this.sailingHelmActive = active;
+    if (active) {
+      this.spyglassActive = false;
+      this.sailingYawOffset = 0;
+      this.sailingPitch = 0.22;
+      this.sailingTargetDist = 14.8;
+      this.character.model.setVisible(true);
+    } else {
+      // Align third-person camera behind the ship's current heading on exit
+      this.targetYaw = this.ship.root.rotation.y;
+      this.currentYaw = this.targetYaw;
+      this.applyModeVisibility();
+    }
   }
 
   public isSpyglassActive(): boolean {
@@ -164,6 +197,23 @@ export class CameraController {
       return;
     }
 
+    if (this.sailingHelmActive) {
+      this.sailingYawOffset -= dx * sens;
+      this.sailingPitch = THREE.MathUtils.clamp(
+        this.sailingPitch + dy * sens * ySign,
+        0.04,
+        0.72
+      );
+      if (zoomDelta !== 0) {
+        this.sailingTargetDist = THREE.MathUtils.clamp(
+          this.sailingTargetDist + zoomDelta * 1.4,
+          8.5,
+          26.0
+        );
+      }
+      return;
+    }
+
     if (this.mode === 'hero_closeup') {
       this.portraitYawOffset -= dx * sens;
       this.portraitPitch = THREE.MathUtils.clamp(
@@ -201,9 +251,11 @@ export class CameraController {
     const smoothAngle = 1 - Math.exp(-16 * dt);
     const smoothPos = 1 - Math.exp(-12 * dt);
 
-    // Smooth cinema FOV transitions: normal gameplay <-> 38° portrait lens <-> 21° spyglass lens
+    // Smooth cinema FOV transitions: normal <-> portrait lens <-> spyglass <-> wide sailing chase view
     const desiredFov = this.spyglassActive
       ? 21
+      : this.sailingHelmActive
+      ? Math.min(78, this.baseFov + 4)
       : this.mode === 'hero_closeup'
       ? 38
       : this.baseFov;
@@ -212,15 +264,55 @@ export class CameraController {
       this.camera.updateProjectionMatrix();
     }
 
+    if (this.sailingHelmActive) {
+      // Smoothly follow behind and above the Meridian's stern, showcasing sails, bow foam, wake & horizon
+      this.sailingCurrentDist = THREE.MathUtils.lerp(
+        this.sailingCurrentDist,
+        this.sailingTargetDist,
+        1 - Math.exp(-6 * dt)
+      );
+      // Gently re-center user yaw offset very slowly only if tiny; otherwise honor player orbit angle
+      const shipHeading = this.ship.root.rotation.y;
+      const worldYaw = shipHeading + this.sailingYawOffset;
+
+      // Focus point slightly forward of the quarterdeck so the bow & sea ahead fill the frame naturally
+      this.tmpShipWorld.set(0, 4.9, 1.4);
+      this.ship.root.localToWorld(this.tmpShipWorld);
+
+      const horiz = Math.cos(this.sailingPitch) * this.sailingCurrentDist;
+      const vert = Math.sin(this.sailingPitch) * this.sailingCurrentDist;
+
+      this.desiredCameraPos.set(
+        this.tmpShipWorld.x + Math.sin(worldYaw) * horiz,
+        Math.max(3.2, this.tmpShipWorld.y + vert + 1.8),
+        this.tmpShipWorld.z + Math.cos(worldYaw) * horiz
+      );
+
+      const sailSmooth = 1 - Math.exp(-6.5 * dt);
+      if (!this.initialized) {
+        this.smoothedTarget.copy(this.tmpShipWorld);
+        this.smoothedCameraPos.copy(this.desiredCameraPos);
+        this.initialized = true;
+      } else {
+        this.smoothedTarget.lerp(this.tmpShipWorld, sailSmooth);
+        this.smoothedCameraPos.lerp(this.desiredCameraPos, sailSmooth);
+      }
+
+      this.camera.position.copy(this.smoothedCameraPos);
+      this.camera.lookAt(this.smoothedTarget);
+      return;
+    }
+
     if (this.spyglassActive) {
       this.ship.anchors.spyglassLensWorldPos.getWorldPosition(this.tmpEyeWorld);
       this.smoothedCameraPos.lerp(this.tmpEyeWorld, smoothPos);
       this.camera.position.copy(this.smoothedCameraPos);
 
+      const spyWorldYaw = this.spyglassYaw + this.ship.root.rotation.y;
       this.tmpLookDir.set(
-        -Math.sin(this.spyglassYaw) * Math.cos(this.spyglassPitch),
+        -Math.sin(spyWorldYaw) * Math.cos(this.spyglassPitch),
         Math.sin(this.spyglassPitch),
-        -Math.cos(this.spyglassYaw) * Math.cos(this.spyglassPitch)
+        -Math.cos(spyWorldYaw) * Math.cos(this.spyglassPitch)
       );
       this.tmpLookAt.copy(this.tmpEyeWorld).addScaledVector(this.tmpLookDir, 120);
       this.camera.lookAt(this.tmpLookAt);
@@ -243,8 +335,8 @@ export class CameraController {
         this.tmpFaceWorld.z
       );
 
-      // Character faces heading (-sin(h), -cos(h)); camera stands in FRONT of his face + user orbit offset
-      const frontAngle = this.character.getHeading() + this.portraitYawOffset;
+      // Character faces heading (-sin(h), -cos(h)) in ship-local frame -> add ship world rotation.y!
+      const frontAngle = this.ship.root.rotation.y + this.character.getHeading() + this.portraitYawOffset;
       const horiz = Math.cos(this.portraitPitch) * this.portraitCurrentDist;
       const vert = Math.sin(this.portraitPitch) * this.portraitCurrentDist;
 

@@ -83,6 +83,30 @@ export class WorldScene {
     this.ship.setWindScale(windScale);
   }
 
+  public setOceanShipTelemetry(
+    shipX: number,
+    shipZ: number,
+    shipHeading: number,
+    speedNorm: number,
+    turnRateRad: number,
+    windScale: number,
+    harborProximity: number
+  ): void {
+    this.environment.setOceanShipTelemetry(
+      shipX,
+      shipZ,
+      shipHeading,
+      speedNorm,
+      turnRateRad,
+      windScale,
+      harborProximity
+    );
+  }
+
+  public isShipMotionEnabled(): boolean {
+    return this.shipMotionEnabled;
+  }
+
   public update(elapsed: number, dt: number, cameraWorldPos: THREE.Vector3): void {
     this.ship.update(elapsed, dt, this.shipMotionEnabled);
     this.environment.update(elapsed, dt, cameraWorldPos);

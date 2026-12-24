@@ -30,6 +30,16 @@ interface SwayingRigElement {
   speed: number;
 }
 
+export interface SailingVisualState {
+  rudderNormalized: number; // -1 (port) .. +1 (starboard)
+  sailTrim: number;         // 0..1
+  speedNorm: number;        // 0..1
+  shipHeadingRad: number;   // world Y rotation
+  localWindYaw: number;     // wind direction relative to ship heading
+  windScale: number;        // 0.55..1.65
+  sailEfficiency: number;   // 0.28..1.08
+}
+
 export class MeridianShip {
   public readonly root: THREE.Group;
   public readonly anchors: MeridianAnchors;
@@ -59,6 +69,18 @@ export class MeridianShip {
   private baseLanternIntensity = 3.6;
   private fineAnimationsEnabled = true;
   private windScale = 1.0;
+  private readonly sailingState: SailingVisualState = {
+    rudderNormalized: 0,
+    sailTrim: 0,
+    speedNorm: 0,
+    shipHeadingRad: 0,
+    localWindYaw: -0.55,
+    windScale: 1.0,
+    sailEfficiency: 0.85,
+  };
+  private smoothedWheelAngle = 0;
+  private smoothedSailFill = 0.38;
+  private externalTransformControlled = false;
 
   // Ship hull & deck constants
   public static readonly BOW_Z = -12.4;
@@ -414,6 +436,18 @@ export class MeridianShip {
     this.windScale = THREE.MathUtils.clamp(windScale, 0.35, 2.2);
   }
 
+  public setSailingVisualState(state: SailingVisualState): void {
+    this.externalTransformControlled = true;
+    this.sailingState.rudderNormalized = state.rudderNormalized;
+    this.sailingState.sailTrim = state.sailTrim;
+    this.sailingState.speedNorm = state.speedNorm;
+    this.sailingState.shipHeadingRad = state.shipHeadingRad;
+    this.sailingState.localWindYaw = state.localWindYaw;
+    this.sailingState.windScale = state.windScale;
+    this.sailingState.sailEfficiency = state.sailEfficiency;
+    this.windScale = THREE.MathUtils.clamp(state.windScale, 0.35, 2.2);
+  }
+
   public applyQuality(profile: GraphicsQualityProfile): void {
     const isLow = profile.oceanDetailLevel <= 1;
     this.fineAnimationsEnabled = !isLow;
@@ -439,37 +473,56 @@ export class MeridianShip {
 
   public update(elapsed: number, dt: number, shipMotionEnabled: boolean): void {
     const wScale = this.windScale;
+    const s = this.sailingState;
 
-    // Gentle anchored ocean swell on the Meridian
-    if (shipMotionEnabled) {
-      this.root.position.y = Math.sin(elapsed * 0.72) * 0.075 + Math.cos(elapsed * 0.43) * 0.03;
-      this.root.rotation.z = Math.sin(elapsed * 0.58 + 0.6) * 0.011;
-      this.root.rotation.x = Math.cos(elapsed * 0.47) * 0.007;
-    } else {
-      this.root.position.y = THREE.MathUtils.lerp(this.root.position.y, 0, Math.min(1, dt * 4));
-      this.root.rotation.z = THREE.MathUtils.lerp(this.root.rotation.z, 0, Math.min(1, dt * 4));
-      this.root.rotation.x = THREE.MathUtils.lerp(this.root.rotation.x, 0, Math.min(1, dt * 4));
+    // Gentle anchored ocean swell fallback only when ShipNavigationSystem isn't driving ship root
+    if (!this.externalTransformControlled) {
+      if (shipMotionEnabled) {
+        this.root.position.y = Math.sin(elapsed * 0.72) * 0.075 + Math.cos(elapsed * 0.43) * 0.03;
+        this.root.rotation.z = Math.sin(elapsed * 0.58 + 0.6) * 0.011;
+        this.root.rotation.x = Math.cos(elapsed * 0.47) * 0.007;
+      } else {
+        this.root.position.y = THREE.MathUtils.lerp(this.root.position.y, 0, Math.min(1, dt * 4));
+        this.root.rotation.z = THREE.MathUtils.lerp(this.root.rotation.z, 0, Math.min(1, dt * 4));
+        this.root.rotation.x = THREE.MathUtils.lerp(this.root.rotation.x, 0, Math.min(1, dt * 4));
+      }
     }
 
-    // Billowing sails wind breathing
+    // Smooth sail inflation & wind breathing (slack at anchor -> deep taut belly under full sail)
+    const targetFill = THREE.MathUtils.clamp(
+      0.34 + s.sailTrim * (0.68 + s.sailEfficiency * 0.34) * THREE.MathUtils.clamp(wScale, 0.65, 1.45),
+      0.3,
+      1.32
+    );
+    this.smoothedSailFill = THREE.MathUtils.lerp(this.smoothedSailFill, targetFill, 1 - Math.exp(-3.2 * dt));
+    const braceTarget = THREE.MathUtils.clamp(Math.sin(s.localWindYaw) * 0.24, -0.26, 0.26);
+
     for (const sail of this.sails) {
       const posAttr = sail.mesh.geometry.attributes.position as THREE.BufferAttribute;
       const arr = posAttr.array as Float32Array;
       const base = sail.basePositions;
-      const amp = sail.amplitude * Math.min(1.45, 0.75 + wScale * 0.35);
+      const amp = sail.amplitude * Math.min(1.5, 0.55 + wScale * 0.45) * (0.65 + s.sailTrim * 0.55);
+      const speedMult = 1.15 + wScale * 0.48;
+      sail.mesh.rotation.y = THREE.MathUtils.lerp(sail.mesh.rotation.y, 0.1 + braceTarget, 1 - Math.exp(-2.2 * dt));
       for (let i = 0; i < posAttr.count; i++) {
         const idx = i * 3;
         const bx = base[idx]!;
         const by = base[idx + 1]!;
         const bz = base[idx + 2]!;
-        const wave = Math.sin(elapsed * 1.45 * Math.min(1.3, wScale) + sail.phase + bx * 0.55 + by * 0.35) * amp;
-        arr[idx + 2] = bz + wave * (1 - Math.abs(by) * 0.12);
+        const wave = Math.sin(elapsed * speedMult + sail.phase + bx * 0.55 + by * 0.35) * amp;
+        arr[idx + 2] = bz * this.smoothedSailFill + wave * (1 - Math.abs(by) * 0.12);
       }
       posAttr.needsUpdate = true;
     }
 
-    // Fluttering expedition pennant at foremast peak
+    // Fluttering expedition pennant at foremast peak aligned dynamically with apparent wind
+    const windDisplayYaw = s.localWindYaw + Math.PI * 0.5;
     if (this.pennantMesh && this.pennantBasePos) {
+      this.pennantMesh.rotation.y = THREE.MathUtils.lerp(
+        this.pennantMesh.rotation.y,
+        windDisplayYaw,
+        1 - Math.exp(-2.5 * dt)
+      );
       const posAttr = this.pennantMesh.geometry.attributes.position as THREE.BufferAttribute;
       const arr = posAttr.array as Float32Array;
       for (let i = 0; i < posAttr.count; i++) {
@@ -477,13 +530,18 @@ export class MeridianShip {
         const bx = this.pennantBasePos[idx]!;
         const bz = this.pennantBasePos[idx + 2]!;
         const tailFactor = Math.max(0, bx / 2.8);
-        arr[idx + 2] = bz + Math.sin(elapsed * 5.2 * Math.min(1.35, wScale) - bx * 2.3) * 0.24 * tailFactor;
+        arr[idx + 2] = bz + Math.sin(elapsed * (4.4 + wScale * 1.4) - bx * 2.3) * (0.18 + wScale * 0.08) * tailFactor;
       }
       posAttr.needsUpdate = true;
     }
 
-    // Fluttering Meridian stern expedition ensign flag
+    // Fluttering Meridian stern expedition ensign flag responding to apparent wind
     if (this.sternEnsignMesh && this.sternEnsignBasePos) {
+      this.sternEnsignMesh.rotation.y = THREE.MathUtils.lerp(
+        this.sternEnsignMesh.rotation.y,
+        windDisplayYaw * 0.72,
+        1 - Math.exp(-2.2 * dt)
+      );
       const posAttr = this.sternEnsignMesh.geometry.attributes.position as THREE.BufferAttribute;
       const arr = posAttr.array as Float32Array;
       for (let i = 0; i < posAttr.count; i++) {
@@ -493,17 +551,18 @@ export class MeridianShip {
         const f = Math.max(0, bx / 1.9);
         arr[idx + 2] =
           bz +
-          (Math.sin(elapsed * 4.4 * Math.min(1.35, wScale) - bx * 3.1) * 0.16 +
-            Math.cos(elapsed * 2.3 - bx * 1.4) * 0.05) *
+          (Math.sin(elapsed * (3.8 + wScale * 1.3) - bx * 3.1) * (0.13 + wScale * 0.06) +
+            Math.cos(elapsed * 2.3 - bx * 1.4) * 0.04) *
             f;
       }
       posAttr.needsUpdate = true;
     }
 
-    // Gently swaying hanging rigging lines & tackle blocks
+    // Gently swaying hanging rigging lines & tackle blocks with subtle wind tension offset
     if (this.fineAnimationsEnabled) {
+      const windLean = Math.sin(s.localWindYaw) * 0.055 * (0.5 + s.sailTrim * 0.7) * Math.min(1.4, wScale);
       for (const rig of this.swayingRigs) {
-        rig.pivot.rotation.z = Math.sin(elapsed * rig.speed + rig.phase) * rig.ampZ * Math.min(1.35, wScale);
+        rig.pivot.rotation.z = windLean + Math.sin(elapsed * rig.speed + rig.phase) * rig.ampZ * Math.min(1.35, wScale);
         rig.pivot.rotation.x = Math.cos(elapsed * rig.speed * 0.8 + rig.phase) * rig.ampX * Math.min(1.35, wScale);
       }
     }
@@ -521,19 +580,26 @@ export class MeridianShip {
       }
     }
 
-    // Anomalous drifting compass needle on the quarterdeck
+    // Quarterdeck binnacle compass needle tracks true North relative to ship heading + subtle Eydor drift
     if (this.compassNeedle) {
       this.compassNeedle.rotation.y =
-        Math.PI * 0.18 + Math.sin(elapsed * 0.85) * 0.18 + Math.sin(elapsed * 2.4) * 0.04;
+        -s.shipHeadingRad + Math.sin(elapsed * 0.85) * 0.06 + Math.sin(elapsed * 2.4) * 0.02;
     }
 
-    // Ship's wheel idle rock + tactile spin when checked
+    // Ship's spoked oak wheel rotates physically with rudder angle (up to ~1.15 turns port/starboard)
     if (this.shipWheel) {
       if (Math.abs(this.wheelSpinVel) > 0.005) {
         this.wheelAngleOffset += this.wheelSpinVel * dt;
         this.wheelSpinVel *= Math.exp(-dt * 2.2);
       }
-      this.shipWheel.rotation.z = this.wheelAngleOffset + Math.sin(elapsed * 0.45) * 0.06;
+      const targetSteerAngle = -s.rudderNormalized * Math.PI * 2.3;
+      this.smoothedWheelAngle = THREE.MathUtils.lerp(
+        this.smoothedWheelAngle,
+        targetSteerAngle,
+        1 - Math.exp(-6.5 * dt)
+      );
+      this.shipWheel.rotation.z =
+        this.wheelAngleOffset + this.smoothedWheelAngle + Math.sin(elapsed * 0.45) * 0.035;
     }
 
     // Anchor capstan subtle rotation when inspected

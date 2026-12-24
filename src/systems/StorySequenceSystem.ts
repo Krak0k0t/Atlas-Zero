@@ -1,12 +1,17 @@
 import type { EventBus } from '../core/EventBus';
 import type { EngineExtensionRegistry } from './EngineExtensionRegistry';
 import type { JournalSystem } from './JournalSystem';
+import {
+  CALDERA_SEA_ROUTE,
+  type SerializedVoyageShipState,
+} from './ShipNavigationSystem';
 
 export type StoryStageId =
   | 'explore_ship'
   | 'inspect_atlas'
   | 'prepare_expedition'
-  | 'sequence_complete';
+  | 'voyage_to_caldera'
+  | 'caldera_arrived';
 
 export interface QuestStepDefinition {
   id: string;
@@ -39,8 +44,15 @@ export interface StorySnapshot {
   completedStepIds: string[];
   completedQuestIds: string[];
   activeQuestIds: string[];
+  triggeredVoyageEvents: string[];
   primaryQuest: QuestRuntimeView | null;
   allQuests: QuestRuntimeView[];
+}
+
+export interface VoyagePersistenceHooks {
+  exportShipState: () => SerializedVoyageShipState;
+  restoreShipState: (state: Partial<SerializedVoyageShipState> | undefined) => void;
+  resetShipState: () => void;
 }
 
 const AUTOSAVE_SLOT_ID = 'autosave';
@@ -65,6 +77,8 @@ export class StorySequenceSystem {
   private readonly extensions: EngineExtensionRegistry;
   private readonly getPlayerPos: () => [number, number, number];
   private readonly setPlayerPos: (pos: [number, number, number]) => void;
+  private readonly voyageHooks?: VoyagePersistenceHooks;
+  private readonly unsubs: Array<() => void> = [];
 
   private readonly questDefinitions: QuestDefinition[] = [
     {
@@ -120,6 +134,32 @@ export class StorySequenceSystem {
       ],
     },
     {
+      id: 'quest_sail_caldera',
+      title: 'Выведите «Меридиан» в море',
+      summary:
+        'Координаты подтверждены. Встаньте за штурвал «Меридиана», проведите корабль через Пролив Морвена мимо Западного маяка и прибудьте в торговый порт Кальдера.',
+      category: 'main',
+      steps: [
+        {
+          id: 'step_take_helm',
+          label: 'Встать за штурвал «Меридиана» (E на квартердеке)',
+          targetObjectId: 'helm',
+        },
+        {
+          id: 'step_wp_channel',
+          label: 'Пройти Пролив Морвена',
+        },
+        {
+          id: 'step_wp_lighthouse',
+          label: 'Обогнуть Западный маяк',
+        },
+        {
+          id: 'step_arrive_caldera',
+          label: 'Войти в гавань и прибыть в порт Кальдера',
+        },
+      ],
+    },
+    {
       id: 'quest_atlas_mystery',
       title: 'Разобраться, почему Атлас знает ваше имя',
       summary:
@@ -145,6 +185,7 @@ export class StorySequenceSystem {
   private readonly completedStepIds = new Set<string>();
   private readonly completedQuestIds = new Set<string>();
   private readonly activeQuestIds = new Set<string>(['quest_explore_meridian']);
+  private readonly triggeredVoyageEvents = new Set<string>();
 
   private loadedFromSave = false;
 
@@ -153,15 +194,37 @@ export class StorySequenceSystem {
     journal: JournalSystem,
     extensions: EngineExtensionRegistry,
     getPlayerPos: () => [number, number, number],
-    setPlayerPos: (pos: [number, number, number]) => void
+    setPlayerPos: (pos: [number, number, number]) => void,
+    voyageHooks?: VoyagePersistenceHooks
   ) {
     this.bus = bus;
     this.journal = journal;
     this.extensions = extensions;
     this.getPlayerPos = getPlayerPos;
     this.setPlayerPos = setPlayerPos;
+    this.voyageHooks = voyageHooks;
 
     this.loadedFromSave = this.tryRestoreFromAutosave();
+
+    this.unsubs.push(
+      bus.on('helm:modeChanged', ({ active }) => {
+        if (active) this.handleHelmTaken();
+      }),
+      bus.on('voyage:waypointReached', ({ waypointId }) => {
+        this.handleWaypointReached(waypointId);
+      }),
+      bus.on('voyage:arrived', () => {
+        this.handlePortCalderaArrived();
+      }),
+      bus.on('voyage:stateChanged', () => {
+        this.persistProgress();
+      })
+    );
+  }
+
+  public dispose(): void {
+    for (const u of this.unsubs) u();
+    this.unsubs.length = 0;
   }
 
   public isLoadedFromSave(): boolean {
@@ -341,33 +404,130 @@ export class StorySequenceSystem {
   private completeExpeditionPreparation(): void {
     if (this.finaleShown) return;
     this.finaleShown = true;
-    this.stage = 'sequence_complete';
+    this.stage = 'voyage_to_caldera';
     this.completedQuestIds.add('quest_prepare_meridian');
     this.activeQuestIds.delete('quest_prepare_meridian');
+    this.activeQuestIds.add('quest_sail_caldera');
     this.activeQuestIds.add('quest_atlas_mystery');
 
     this.journal.unlockDiscovery('entry_expedition_ready');
 
     this.bus.emit('story:banner', {
-      kicker: 'Первая последовательность завершена',
-      text: 'Экспедиция готова. Но координаты, появившиеся в Атласе, не соответствуют ни одной известной карте.',
-      durationMs: 9000,
+      kicker: 'Этап 2 · Выход в море',
+      text: 'Координаты подтверждены. Кальдера остаётся последним известным ориентиром перед началом экспедиции.',
+      durationMs: 8500,
       kind: 'finale',
     });
 
     this.bus.emit('toast:show', {
-      title: '«Меридиан» готов к выходу в море',
-      message: 'Запись добавлена в судовой журнал',
+      title: 'Новая задача: морской переход',
+      message: 'Выведите «Меридиан» в море — подойдите к штурвалу на квартердеке (E)',
       kind: 'discovery',
     });
   }
 
+  private handleHelmTaken(): void {
+    this.inspectedObjects.add('helm');
+    // Also activate voyage smoothly if player takes the helm directly after reading/exploring
+    if (this.stage === 'voyage_to_caldera' || this.activeQuestIds.has('quest_sail_caldera')) {
+      if (!this.completedStepIds.has('step_take_helm')) {
+        this.completedStepIds.add('step_take_helm');
+        this.journal.unlockDiscovery('entry_voyage_departed');
+        this.bus.emit('toast:show', {
+          title: 'За штурвалом «Меридиана»',
+          message: 'W/S — парусная тяга, A/D — руль. Держите курс по буям на порт Кальдера',
+          kind: 'discovery',
+        });
+        this.persistProgress();
+        this.emitUpdated();
+      }
+    } else if (!this.triggeredVoyageEvents.has('early_helm_hint')) {
+      this.triggeredVoyageEvents.add('early_helm_hint');
+      this.journal.unlockDiscovery('entry_voyage_departed');
+      this.bus.emit('toast:show', {
+        title: 'Штурвал «Меридиана»',
+        message: 'W/S — паруса, A/D — курс, E/Esc — сойти со штурвала',
+        kind: 'info',
+      });
+      this.persistProgress();
+    }
+  }
+
+  private handleWaypointReached(waypointId: string): void {
+    const wp = CALDERA_SEA_ROUTE.find((w) => w.id === waypointId);
+    if (!wp) return;
+
+    const eventKey = `wp_${waypointId}`;
+    const firstTime = !this.triggeredVoyageEvents.has(eventKey);
+    if (firstTime) {
+      this.triggeredVoyageEvents.add(eventKey);
+      this.bus.emit('story:banner', {
+        kicker: wp.eventKicker,
+        text: wp.eventText,
+        durationMs: 6500,
+        kind: 'prologue',
+      });
+      this.bus.emit('toast:show', {
+        title: `Ориентир пройден: ${wp.name}`,
+        message: 'Курс обновлён на следующий буй маршрута',
+        kind: 'discovery',
+      });
+    }
+
+    if (waypointId === 'wp_channel') {
+      this.completedStepIds.add('step_take_helm');
+      this.completedStepIds.add('step_wp_channel');
+    } else if (waypointId === 'wp_lighthouse') {
+      this.completedStepIds.add('step_take_helm');
+      this.completedStepIds.add('step_wp_channel');
+      this.completedStepIds.add('step_wp_lighthouse');
+    }
+
+    this.persistProgress();
+    this.emitUpdated();
+  }
+
+  private handlePortCalderaArrived(): void {
+    if (this.stage === 'caldera_arrived') return;
+
+    this.stage = 'caldera_arrived';
+    this.completedStepIds.add('step_take_helm');
+    this.completedStepIds.add('step_wp_channel');
+    this.completedStepIds.add('step_wp_lighthouse');
+    this.completedStepIds.add('step_arrive_caldera');
+    this.completedQuestIds.add('quest_sail_caldera');
+    this.activeQuestIds.delete('quest_sail_caldera');
+    this.activeQuestIds.add('quest_atlas_mystery');
+
+    this.journal.unlockDiscovery('entry_voyage_departed');
+    this.journal.unlockDiscovery('entry_caldera_arrival');
+
+    if (!this.triggeredVoyageEvents.has('caldera_arrived_banner')) {
+      this.triggeredVoyageEvents.add('caldera_arrived_banner');
+      this.bus.emit('story:banner', {
+        kicker: 'Прибытие · Торговый порт Кальдера',
+        text: '«Меридиан» ошвартован у каменного причала Кальдеры. Первый морской переход завершён — город древних архивов открыт перед экспедицией.',
+        durationMs: 9500,
+        kind: 'finale',
+      });
+      this.bus.emit('toast:show', {
+        title: 'Прибытие в порт Кальдера',
+        message: 'Задание «Выведите „Меридиан“ в море» выполнено',
+        kind: 'discovery',
+      });
+    }
+
+    this.persistProgress();
+    this.emitUpdated();
+  }
+
   public getPrimaryQuest(): QuestRuntimeView | null {
-    // Prioritize immediate active deck quest over long-term overarching mystery
+    // Prioritize immediate active deck/sea quest over long-term overarching mystery
     const priorityOrder = [
       'quest_explore_meridian',
       'quest_study_atlas',
       'quest_prepare_meridian',
+      'quest_sail_caldera',
       'quest_atlas_mystery',
     ];
     for (const qid of priorityOrder) {
@@ -410,6 +570,7 @@ export class StorySequenceSystem {
       completedStepIds: [...this.completedStepIds],
       completedQuestIds: [...this.completedQuestIds],
       activeQuestIds: [...this.activeQuestIds],
+      triggeredVoyageEvents: [...this.triggeredVoyageEvents],
       primaryQuest: this.getPrimaryQuest(),
       allQuests: this.getAllQuests(),
     };
@@ -418,8 +579,9 @@ export class StorySequenceSystem {
   public persistProgress(): boolean {
     const journalState = this.journal.exportState();
     const pos = this.getPlayerPos();
+    const shipState = this.voyageHooks?.exportShipState();
     return this.extensions.saveSlot(AUTOSAVE_SLOT_ID, {
-      activeRegionId: this.extensions.getActiveRegionId(),
+      activeRegionId: this.stage === 'caldera_arrived' ? 'port_caldera' : this.extensions.getActiveRegionId(),
       playerPosition: pos,
       unlockedEntryIds: journalState.unlockedEntryIds,
       completedObjectiveIds: journalState.completedObjectiveIds,
@@ -434,10 +596,12 @@ export class StorySequenceSystem {
         completedStepIdsJson: JSON.stringify([...this.completedStepIds]),
         completedQuestIdsJson: JSON.stringify([...this.completedQuestIds]),
         activeQuestIdsJson: JSON.stringify([...this.activeQuestIds]),
+        triggeredVoyageEventsJson: JSON.stringify([...this.triggeredVoyageEvents]),
+        voyageShipJson: shipState ? JSON.stringify(shipState) : '',
       },
       rewriteSnapshot: {
         versionId: this.atlasIliarRevealed ? 'iliar_detected_v1' : 'baseline_v0',
-        activeRegionIds: [this.extensions.getActiveRegionId()],
+        activeRegionIds: [this.stage === 'caldera_arrived' ? 'port_caldera' : this.extensions.getActiveRegionId()],
         alteredLandmarks: this.atlasIliarRevealed ? { iliar: 'shifted' } : {},
         evidenceScore: journalState.unlockedEntryIds.length,
       },
@@ -465,9 +629,13 @@ export class StorySequenceSystem {
       savedStage === 'explore_ship' ||
       savedStage === 'inspect_atlas' ||
       savedStage === 'prepare_expedition' ||
-      savedStage === 'sequence_complete'
+      savedStage === 'voyage_to_caldera' ||
+      savedStage === 'caldera_arrived'
     ) {
       this.stage = savedStage;
+    } else if (savedStage === 'sequence_complete') {
+      // Smoothly upgrade pre-Task-5 completed saves into the new Sea Voyage stage!
+      this.stage = 'voyage_to_caldera';
     }
 
     this.introShown = Boolean(flags.introShown);
@@ -487,10 +655,16 @@ export class StorySequenceSystem {
     this.completedQuestIds.clear();
     for (const id of parseList('completedQuestIdsJson')) this.completedQuestIds.add(id);
 
+    this.triggeredVoyageEvents.clear();
+    for (const id of parseList('triggeredVoyageEventsJson')) this.triggeredVoyageEvents.add(id);
+
     const savedActive = parseList('activeQuestIdsJson');
     if (savedActive.length > 0) {
       this.activeQuestIds.clear();
       for (const id of savedActive) this.activeQuestIds.add(id);
+    }
+    if (this.stage === 'voyage_to_caldera' && !this.completedQuestIds.has('quest_sail_caldera')) {
+      this.activeQuestIds.add('quest_sail_caldera');
     }
 
     this.journal.restoreState(saved.unlockedEntryIds ?? [], saved.completedObjectiveIds ?? []);
@@ -503,11 +677,21 @@ export class StorySequenceSystem {
       this.setPlayerPos(saved.playerPosition);
     }
 
+    // Restore ship coordinates, heading, sail trim, and reached waypoints seamlessly
+    if (this.voyageHooks && typeof flags.voyageShipJson === 'string' && flags.voyageShipJson.length > 2) {
+      try {
+        const parsedShip = JSON.parse(flags.voyageShipJson) as Partial<SerializedVoyageShipState>;
+        this.voyageHooks.restoreShipState(parsedShip);
+      } catch {
+        // Ignore malformed voyageShipJson gracefully
+      }
+    }
+
     return true;
   }
 
   /**
-   * Resets Act I progression & clears autosave so the player can replay from Scene 1 cleanly.
+   * Resets Act I + Sea Voyage progression & clears autosave so the player can replay cleanly.
    */
   public resetProgress(): void {
     this.extensions.clearSlot(AUTOSAVE_SLOT_ID);
@@ -520,9 +704,11 @@ export class StorySequenceSystem {
     this.inspectedObjects.clear();
     this.completedStepIds.clear();
     this.completedQuestIds.clear();
+    this.triggeredVoyageEvents.clear();
     this.activeQuestIds.clear();
     this.activeQuestIds.add('quest_explore_meridian');
     this.loadedFromSave = false;
+    this.voyageHooks?.resetShipState();
     this.journal.resetState();
     this.startOrResume();
   }

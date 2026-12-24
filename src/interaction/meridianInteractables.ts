@@ -3,18 +3,20 @@ import type { InspectContent } from '../core/types';
 import type { CameraController } from '../player/CameraController';
 import type { MeridianShip } from '../scene/MeridianShip';
 import type { JournalSystem } from '../systems/JournalSystem';
+import type { ShipNavigationSystem } from '../systems/ShipNavigationSystem';
 import type { StorySequenceSystem } from '../systems/StorySequenceSystem';
 import type { InteractionSystem } from './InteractionSystem';
 
 /**
  * Wires all eight lore-rich interactable objects on the Meridian deck
- * directly into StorySequenceSystem, JournalSystem, CameraController (spyglass), AudioManager, and UI.
+ * directly into StorySequenceSystem, ShipNavigationSystem, JournalSystem, CameraController, AudioManager, and UI.
  */
 export function registerMeridianInteractables(
   interactions: InteractionSystem,
   ship: MeridianShip,
   journal: JournalSystem,
   story: StorySequenceSystem,
+  shipNav: ShipNavigationSystem,
   cameraController: CameraController,
   bus: EventBus
 ): void {
@@ -102,13 +104,13 @@ export function registerMeridianInteractables(
     },
   });
 
-  // 4. Meridian's Helm & Anomalous Brass Compass on the Quarterdeck
+  // 4. Meridian's Working Helm & Brass Compass on the Quarterdeck (enters real ship control mode!)
   interactions.register({
     id: 'helm',
     label: 'Штурвал и компас «Меридиана»',
-    actionVerb: 'Проверить курс',
+    actionVerb: 'Встать за штурвал',
     object3D: ship.anchors.helm,
-    radius: 2.9,
+    radius: 3.1,
     getWorldPosition: (target) => {
       ship.anchors.helm.getWorldPosition(target);
       target.y += 1.1;
@@ -117,24 +119,9 @@ export function registerMeridianInteractables(
     setHighlighted: (active) => ship.setHighlight('helm', active),
     onInteract: () => {
       ship.triggerHelmSpin();
-      openInspect(
-        {
-          id: 'helm',
-          title: 'Штурвал и нактоуз «Меридиана»',
-          subtitle: 'Квартердек · Судовой компас',
-          category: 'navigation',
-          body: [
-            'Стрелка латунного компаса слегка дрожит и упорно отклоняется к востоку — в сторону координат, где на официальных морских картах Морвена обозначен лишь пустой океан.',
-            'На деревянном планшире приколота записка штурмана Торвена: течение в заливе сменило направление за одну ночь, а старый маяк на западном мысу вновь зажёгся, хотя считался заброшенным.',
-            '«Меридиан» полностью готов к выходу в море, как только вы соберёте команду в Кальдере и выберете первый маршрут.',
-          ],
-          quote:
-            '«Я однажды пересёк океан, которого не существовало на обратном пути.» — Торвен',
-          journalEntryId: 'entry_helm_compass',
-          objectiveId: 'obj_check_helm',
-        },
-        'creak'
-      );
+      journal.unlockDiscovery('entry_helm_compass', 'obj_check_helm');
+      story.recordObjectInteraction('helm');
+      shipNav.enterHelmMode();
     },
   });
 

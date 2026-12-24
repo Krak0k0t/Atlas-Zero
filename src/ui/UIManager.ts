@@ -2,6 +2,7 @@ import type { EventBus } from '../core/EventBus';
 import type { InspectContent, InteractableObject, PerformanceTelemetry } from '../core/types';
 import type { SettingsManager } from '../settings/SettingsManager';
 import type { JournalSystem } from '../systems/JournalSystem';
+import type { ShipNavigationSnapshot } from '../systems/ShipNavigationSystem';
 import type { StorySequenceSystem } from '../systems/StorySequenceSystem';
 import { AtlasModal } from './AtlasModal';
 import { JournalModal } from './JournalModal';
@@ -15,6 +16,8 @@ export interface UICallbacks {
   onResetPlayer: () => void;
   onResetProgress: () => void;
   onExitSpyglass: () => void;
+  onOpenAtlasChart: () => void;
+  onExitHelmMode: () => void;
 }
 
 export class UIManager {
@@ -46,6 +49,18 @@ export class UIManager {
   private readonly inspectTitleEl: HTMLDivElement;
   private readonly inspectSubEl: HTMLDivElement;
   private readonly inspectBodyEl: HTMLDivElement;
+  private readonly helmNavPanelEl: HTMLElement;
+  private readonly windArrowEl: SVGGElement;
+  private readonly windSpeedEl: HTMLDivElement;
+  private readonly windPointEl: HTMLDivElement;
+  private readonly shipSpeedEl: HTMLDivElement;
+  private readonly sailFillEl: HTMLDivElement;
+  private readonly sailPctEl: HTMLSpanElement;
+  private readonly rudderDotEl: HTMLDivElement;
+  private readonly routeTargetEl: HTMLDivElement;
+  private readonly routeDistEl: HTMLDivElement;
+  private readonly helmModeBadgeEl: HTMLDivElement;
+  private helmActive = false;
 
   private readonly journalModal: JournalModal;
   private readonly settingsModal: SettingsModal;
@@ -109,6 +124,12 @@ export class UIManager {
     const actions = document.createElement('div');
     actions.className = 'hud-actions';
 
+    const atlasBtn = document.createElement('button');
+    atlasBtn.type = 'button';
+    atlasBtn.className = 'hud-btn';
+    atlasBtn.innerHTML = `<span>Атлас</span><span class="hud-btn-key">M</span>`;
+    atlasBtn.addEventListener('click', () => this.callbacks.onOpenAtlasChart());
+
     const journalBtn = document.createElement('button');
     journalBtn.type = 'button';
     journalBtn.className = 'hud-btn';
@@ -130,7 +151,7 @@ export class UIManager {
     pauseBtn.innerHTML = `<span>Пауза</span><span class="hud-btn-key">Esc</span>`;
     pauseBtn.addEventListener('click', () => this.openPause());
 
-    actions.append(journalBtn, settingsBtn, pauseBtn);
+    actions.append(atlasBtn, journalBtn, settingsBtn, pauseBtn);
     hudTop.append(brand, compass, actions);
     this.root.appendChild(hudTop);
 
@@ -216,6 +237,71 @@ export class UIManager {
     this.lookHintEl.className = 'look-hint';
     this.lookHintEl.textContent = 'Нажмите на экран для свободного обзора мышью (или зажмите ЛКМ и двигайте мышь)';
     this.root.appendChild(this.lookHintEl);
+
+    // --- HISTORIC BRASS MARITIME NAVIGATION HUD (Task 5 Helm & Sailing Instrument Panel) ---
+    this.helmNavPanelEl = document.createElement('section');
+    this.helmNavPanelEl.id = 'helm-nav-panel';
+    this.helmNavPanelEl.className = 'helm-nav-panel hidden';
+    this.helmNavPanelEl.innerHTML = `
+      <div class="helm-nav-top">
+        <div class="helm-wind-box">
+          <svg class="wind-rose-svg" viewBox="0 0 64 64" aria-label="Роза ветров">
+            <circle cx="32" cy="32" r="28" fill="rgba(16,22,30,0.72)" stroke="#b89454" stroke-width="1.5" />
+            <circle cx="32" cy="32" r="21" fill="none" stroke="rgba(210,176,112,0.28)" stroke-dasharray="2 2" />
+            <text x="32" y="12" text-anchor="middle" fill="#d9be89" font-size="7" font-family="Georgia, serif">НОС</text>
+            <g id="hud-wind-arrow" transform="rotate(0 32 32)">
+              <line x1="32" y1="48" x2="32" y2="17" stroke="#f0c774" stroke-width="2.2" stroke-linecap="round" />
+              <polygon points="32,12 37,22 32,19 27,22" fill="#f0c774" />
+            </g>
+            <circle cx="32" cy="32" r="3" fill="#e6c47e" />
+          </svg>
+          <div class="helm-wind-meta">
+            <div class="helm-kicker">Ветер</div>
+            <div id="hud-wind-speed" class="helm-val">11.0 уз.</div>
+            <div id="hud-wind-point" class="helm-sub">Бакштаг</div>
+          </div>
+        </div>
+        <div class="helm-gauges">
+          <div class="helm-gauge-row">
+            <div class="helm-stat">
+              <span class="helm-kicker">Ход судна</span>
+              <div id="hud-ship-speed" class="helm-val">0.0 уз.</div>
+            </div>
+            <div class="helm-stat">
+              <span class="helm-kicker">Ориентир</span>
+              <div id="hud-route-target" class="helm-route-name">Пролив Морвена</div>
+              <div id="hud-route-dist" class="helm-sub">98 м · пеленг 347°</div>
+            </div>
+          </div>
+          <div class="helm-bars">
+            <div class="helm-bar-group">
+              <div class="helm-bar-head"><span>Паруса (W / S)</span><span id="hud-sail-pct">0%</span></div>
+              <div class="helm-bar-track"><div id="hud-sail-fill" class="helm-bar-fill"></div></div>
+            </div>
+            <div class="helm-bar-group">
+              <div class="helm-bar-head"><span>Руль (A / D)</span><span>◄ Л · П ►</span></div>
+              <div class="helm-rudder-track"><div class="helm-rudder-center"></div><div id="hud-rudder-dot" class="helm-rudder-dot"></div></div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="helm-nav-footer">
+        <div id="hud-helm-mode-badge" class="helm-mode-badge">ШТУРВАЛ «МЕРИДИАНА»</div>
+        <div class="helm-hints"><span><b>W/S</b> Паруса</span><span><b>A/D</b> Курс</span><span><b>M</b> Карта</span><span><b>E / Esc</b> Сойти</span></div>
+      </div>
+    `;
+    this.root.appendChild(this.helmNavPanelEl);
+
+    this.windArrowEl = this.helmNavPanelEl.querySelector('#hud-wind-arrow') as unknown as SVGGElement;
+    this.windSpeedEl = this.helmNavPanelEl.querySelector('#hud-wind-speed') as HTMLDivElement;
+    this.windPointEl = this.helmNavPanelEl.querySelector('#hud-wind-point') as HTMLDivElement;
+    this.shipSpeedEl = this.helmNavPanelEl.querySelector('#hud-ship-speed') as HTMLDivElement;
+    this.sailFillEl = this.helmNavPanelEl.querySelector('#hud-sail-fill') as HTMLDivElement;
+    this.sailPctEl = this.helmNavPanelEl.querySelector('#hud-sail-pct') as HTMLSpanElement;
+    this.rudderDotEl = this.helmNavPanelEl.querySelector('#hud-rudder-dot') as HTMLDivElement;
+    this.routeTargetEl = this.helmNavPanelEl.querySelector('#hud-route-target') as HTMLDivElement;
+    this.routeDistEl = this.helmNavPanelEl.querySelector('#hud-route-dist') as HTMLDivElement;
+    this.helmModeBadgeEl = this.helmNavPanelEl.querySelector('#hud-helm-mode-badge') as HTMLDivElement;
 
     // --- FPS / PERFORMANCE TELEMETRY ---
     this.telemetryEl = document.createElement('div');
@@ -326,8 +412,20 @@ export class UIManager {
     }
     if (this.isAnyModalOpen()) {
       this.closeAllModals();
+      return;
+    }
+    if (this.helmActive) {
+      this.callbacks.onExitHelmMode();
+      return;
+    }
+    this.openPause();
+  }
+
+  public toggleAtlas(): void {
+    if (this.atlasModal.isOpen()) {
+      this.closeAllModals();
     } else {
-      this.openPause();
+      this.callbacks.onOpenAtlasChart();
     }
   }
 
@@ -380,20 +478,72 @@ export class UIManager {
     this.notifyOverlayState();
   }
 
-  public updateCompass(degrees: number): void {
+  public updateCompass(degrees: number, nav?: ShipNavigationSnapshot): void {
     const rounded = Math.round(degrees) % 360;
     const dirs = ['С', 'СВ', 'В', 'ЮВ', 'Ю', 'ЮЗ', 'З', 'СЗ'];
     const idx = Math.round(rounded / 45) % 8;
     const dir = dirs[idx] ?? 'С';
 
     let landmark = 'Открытое море';
-    if (rounded >= 340 || rounded <= 36) landmark = 'Берег Эйдора · Кальдера';
-    else if (rounded > 36 && rounded <= 75) landmark = 'Восточные утёсы';
-    else if (rounded >= 295 && rounded < 340) landmark = 'Западный маяк Морвена';
-    else if (rounded >= 150 && rounded <= 210) landmark = 'Корма «Меридиана»';
+    if (nav && (nav.helmActive || nav.dockingActive)) {
+      if (nav.dockingActive) {
+        landmark = 'Швартовка у причала порта Кальдера';
+      } else if (nav.activeWaypoint) {
+        landmark = `${nav.activeWaypoint.shortLabel} · ${Math.round(nav.distanceToTargetMeters)} м · пеленг ${String(
+          Math.round(nav.bearingToTargetDeg) % 360
+        ).padStart(3, '0')}°`;
+      } else {
+        landmark = 'Порт Кальдера';
+      }
+    } else {
+      if (rounded >= 340 || rounded <= 36) landmark = 'Берег Эйдора · Кальдера';
+      else if (rounded > 36 && rounded <= 75) landmark = 'Восточные утёсы';
+      else if (rounded >= 295 && rounded < 340) landmark = 'Западный маяк Морвена';
+      else if (rounded >= 150 && rounded <= 210) landmark = 'Корма «Меридиана»';
+    }
 
     this.compassCardinalEl.textContent = dir;
     this.compassDegEl.textContent = `${String(rounded).padStart(3, '0')}° · ${landmark}`;
+  }
+
+  public updateMaritimeHud(nav: ShipNavigationSnapshot): void {
+    // Keep Atlas SVG chart synchronized whenever opened
+    this.atlasModal.updateNavigation(nav);
+
+    const showPanel = nav.helmActive || nav.dockingActive || Math.abs(nav.speedMps) > 0.35;
+    this.helmNavPanelEl.classList.toggle('hidden', !showPanel);
+    if (!showPanel) return;
+
+    // Wind arrow points in apparent wind direction relative to ship bow (0° = straight forward)
+    const relWindDeg = (-nav.pointOfSail.localWindYaw * 180) / Math.PI;
+    this.windArrowEl.setAttribute('transform', `rotate(${relWindDeg.toFixed(1)} 32 32)`);
+    this.windSpeedEl.textContent = `${nav.wind.speedKnots.toFixed(1)} уз.`;
+    this.windPointEl.textContent = `${nav.pointOfSail.labelRu} · ${Math.round(nav.pointOfSail.efficiency * 100)}%`;
+
+    this.shipSpeedEl.textContent = `${nav.speedKnots.toFixed(1)} уз.`;
+    const sailPct = Math.round(nav.sailTrim * 100);
+    this.sailPctEl.textContent = `${sailPct}%`;
+    this.sailFillEl.style.width = `${sailPct}%`;
+
+    // Rudder dot moves from 12% (full port) to 88% (full starboard)
+    const rudderPct = 50 + nav.rudderAngle * 38;
+    this.rudderDotEl.style.left = `${rudderPct.toFixed(1)}%`;
+
+    if (nav.dockingActive) {
+      this.routeTargetEl.textContent = 'Швартовка в Кальдере';
+      this.routeDistEl.textContent = `Причал: ${Math.round(nav.distanceToCalderaMeters)} м`;
+      this.helmModeBadgeEl.textContent = 'ЛОЦМАНСКАЯ ШВАРТОВКА';
+    } else if (nav.arrivedAtCaldera) {
+      this.routeTargetEl.textContent = 'Порт Кальдера';
+      this.routeDistEl.textContent = 'Прибытие завершено ✓';
+      this.helmModeBadgeEl.textContent = nav.helmActive ? 'ШТУРВАЛ «МЕРИДИАНА»' : 'ГАВАНЬ КАЛЬДЕРЫ';
+    } else if (nav.activeWaypoint) {
+      this.routeTargetEl.textContent = nav.activeWaypoint.shortLabel;
+      this.routeDistEl.textContent = `${Math.round(nav.distanceToTargetMeters)} м · пеленг ${Math.round(
+        nav.bearingToTargetDeg
+      )}°`;
+      this.helmModeBadgeEl.textContent = nav.helmActive ? 'ШТУРВАЛ «МЕРИДИАНА»' : 'ПОД ПАРУСОМ';
+    }
   }
 
   private closeAllInternal(): void {
@@ -442,7 +592,15 @@ export class UIManager {
       this.bus.on('spyglass:changed', ({ active }) => {
         this.spyglassActive = active;
         this.spyglassOverlayEl.classList.toggle('hidden', !active);
-        this.reticleEl.classList.toggle('hidden', active);
+        this.reticleEl.classList.toggle('hidden', active || this.helmActive);
+        if (active) {
+          this.promptEl.classList.remove('visible');
+        }
+        this.updateLookHintVisibility();
+      }),
+      this.bus.on('helm:modeChanged', ({ active }) => {
+        this.helmActive = active;
+        this.reticleEl.classList.toggle('hidden', active || this.spyglassActive);
         if (active) {
           this.promptEl.classList.remove('visible');
         }

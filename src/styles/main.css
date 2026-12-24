@@ -1632,3 +1632,219 @@ body,
 .quest-step-row.done span:first-child {
   color: #6bc49c;
 }
+
+/* =========================================================
+   Task 5: Historic Brass Maritime Navigation & Helm HUD
+   ========================================================= */
+.helm-nav-panel {
+  position: fixed;
+  left: 50%;
+  bottom: 18px;
+  transform: translateX(-50%);
+  z-index: 18;
+  width: min(560px, calc(100vw - 28px));
+  padding: 12px 16px 10px;
+  background: linear-gradient(180deg, rgba(13, 19, 28, 0.9), rgba(9, 13, 20, 0.86));
+  border: 1px solid var(--gold-muted);
+  border-top: 2px solid var(--gold-primary);
+  border-radius: var(--radius-sm);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55);
+  pointer-events: none;
+  backdrop-filter: blur(8px);
+}
+
+.helm-nav-top {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.helm-wind-box {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-right: 14px;
+  border-right: 1px solid var(--gold-hairline);
+  flex-shrink: 0;
+}
+
+.wind-rose-svg {
+  width: 58px;
+  height: 58px;
+  flex-shrink: 0;
+}
+
+.helm-wind-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 96px;
+}
+
+.helm-gauges {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.helm-gauge-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.helm-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.helm-kicker {
+  font-size: 0.64rem;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--gold-primary);
+}
+
+.helm-val {
+  font-family: var(--font-display);
+  font-size: 1.05rem;
+  font-weight: 600;
+  color: #f6ebd5;
+}
+
+.helm-route-name {
+  font-family: var(--font-display);
+  font-size: 0.92rem;
+  color: var(--gold-bright);
+}
+
+.helm-sub {
+  font-size: 0.72rem;
+  color: var(--text-secondary);
+}
+
+.helm-bars {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+.helm-bar-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.helm-bar-head {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.68rem;
+  color: var(--text-secondary);
+}
+
+.helm-bar-track {
+  height: 6px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.1);
+  border: 1px solid rgba(201, 161, 90, 0.3);
+  overflow: hidden;
+}
+
+.helm-bar-fill {
+  height: 100%;
+  width: 0%;
+  background: linear-gradient(90deg, #b88a42, #f1cb7d);
+  transition: width 0.08s linear;
+}
+
+.helm-rudder-track {
+  position: relative;
+  height: 6px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.1);
+  border: 1px solid rgba(201, 161, 90, 0.3);
+}
+
+.helm-rudder-center {
+  position: absolute;
+  left: 50%;
+  top: -2px;
+  bottom: -2px;
+  width: 1px;
+  background: rgba(240, 210, 146, 0.5);
+}
+
+.helm-rudder-dot {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 10px;
+  height: 10px;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  background: #f0c97a;
+  box-shadow: 0 0 8px rgba(240, 201, 122, 0.8);
+}
+
+.helm-nav-footer {
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--gold-hairline);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.helm-mode-badge {
+  font-size: 0.66rem;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--gold-bright);
+}
+
+.helm-hints {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 0.7rem;
+  color: var(--text-secondary);
+}
+
+.helm-hints b {
+  color: #f3e4c6;
+  font-weight: 600;
+}
+
+.atlas-route-summary {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 7px 10px;
+  background: rgba(22, 18, 12, 0.65);
+  border: 1px solid var(--gold-hairline);
+  border-radius: var(--radius-sm);
+  font-size: 0.74rem;
+  color: var(--text-secondary);
+}
+
+.atlas-route-summary strong {
+  color: var(--gold-bright);
+}
+
+@media (max-width: 720px) {
+  .helm-nav-top {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .helm-wind-box {
+    border-right: none;
+    border-bottom: 1px solid var(--gold-hairline);
+    padding-right: 0;
+    padding-bottom: 8px;
+  }
+}

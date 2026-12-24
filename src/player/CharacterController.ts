@@ -85,6 +85,37 @@ export class CharacterController {
     this.motionCtx.gazeTargetWorld = worldTarget;
   }
 
+  public updateAtHelm(rudderNormalized: number, elapsed: number, dt: number): void {
+    // Position the hero naturally behind the quarterdeck oak wheel facing forward (-Z)
+    const helmStandX = 0;
+    const helmStandY = MeridianShip.QUARTERDECK_Y;
+    const helmStandZ = 8.76;
+
+    const blend = 1 - Math.exp(-8.5 * dt);
+    this.localPos.x = THREE.MathUtils.lerp(this.localPos.x, helmStandX, blend);
+    this.localPos.y = THREE.MathUtils.lerp(this.localPos.y, helmStandY, blend);
+    this.localPos.z = THREE.MathUtils.lerp(this.localPos.z, helmStandZ, blend);
+    this.velocity.set(0, 0, 0);
+    this.grounded = true;
+
+    // Slight natural captain lean/turn following the wheel spokes
+    const targetHeading = -rudderNormalized * 0.16;
+    let delta = targetHeading - this.heading;
+    while (delta > Math.PI) delta -= Math.PI * 2;
+    while (delta < -Math.PI) delta += Math.PI * 2;
+    this.heading += delta * blend;
+
+    this.syncModelTransform();
+
+    this.motionCtx.state = 'idle';
+    this.motionCtx.speedNorm = 0;
+    this.motionCtx.turnRateRad = -rudderNormalized * 0.25;
+    this.motionCtx.justLanded = false;
+    this.motionCtx.gazeTargetWorld = null;
+    this.model.updateAnimation(this.motionCtx, elapsed, dt);
+    this.ship.root.updateMatrixWorld(false);
+  }
+
   public update(input: MovementInput, cameraYaw: number, elapsed: number, dt: number): void {
     const moveLen = Math.hypot(input.forward, input.right);
     const hasMove = moveLen > 0.01;
@@ -98,11 +129,12 @@ export class CharacterController {
       const nf = input.forward / moveLen;
       const nr = input.right / moveLen;
 
-      // Camera forward in XZ when yaw=0 is (0, 0, -1); right is (+1, 0, 0)
-      const fwdX = -Math.sin(cameraYaw);
-      const fwdZ = -Math.cos(cameraYaw);
-      const rightX = Math.cos(cameraYaw);
-      const rightZ = -Math.sin(cameraYaw);
+      // Convert world camera yaw into ship-local yaw so WASD stays camera-aligned at any ship heading!
+      const localCamYaw = cameraYaw - this.ship.root.rotation.y;
+      const fwdX = -Math.sin(localCamYaw);
+      const fwdZ = -Math.cos(localCamYaw);
+      const rightX = Math.cos(localCamYaw);
+      const rightZ = -Math.sin(localCamYaw);
 
       const dirX = fwdX * nf + rightX * nr;
       const dirZ = fwdZ * nf + rightZ * nr;

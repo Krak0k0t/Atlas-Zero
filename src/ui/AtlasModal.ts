@@ -1,3 +1,8 @@
+import {
+  CALDERA_SEA_ROUTE,
+  type ShipNavigationSnapshot,
+} from '../systems/ShipNavigationSystem';
+
 export interface AtlasModalCallbacks {
   onIliarRevealed: () => void;
   onOwnerRecordRevealed: () => void;
@@ -24,6 +29,9 @@ export class AtlasModal {
   private readonly ledgerEl: HTMLDivElement;
   private readonly iliarContourGroup: SVGGElement;
   private readonly statusTagEl: HTMLSpanElement;
+  private readonly shipMarkerGroup: SVGGElement;
+  private readonly routeSummaryEl: HTMLDivElement;
+  private readonly waypointNodes = new Map<string, SVGCircleElement>();
   private readonly callbacks: AtlasModalCallbacks;
 
   private openState = false;
@@ -124,15 +132,27 @@ export class AtlasModal {
           <path d="M 18 195 C 58 175, 92 146, 128 138 C 160 130, 186 154, 214 148 C 238 143, 250 108, 224 88 C 194 66, 144 62, 114 44 L 18 44 Z"
                 fill="rgba(148,114,68,0.34)" stroke="#5c3d1e" stroke-width="1.8" />
           <path d="M 18 185 C 54 167, 88 139, 124 132" fill="none" stroke="rgba(92,61,30,0.4)" stroke-width="1" stroke-dasharray="3 3" />
-          <!-- Known landmarks -->
+          <!-- Known landmarks & live Task 5 sea route from Anchorage to Port Caldera -->
           <circle cx="158" cy="134" r="4" fill="#5c3d1e" />
-          <text x="166" y="130" fill="#3e2610" font-size="11" font-weight="bold" font-family="Georgia, serif">Кальдера</text>
+          <text x="166" y="130" fill="#3e2610" font-size="11" font-weight="bold" font-family="Georgia, serif">Порт Кальдера</text>
           <circle cx="102" cy="158" r="3" fill="#6b4825" />
-          <text x="58" y="175" fill="#4c3117" font-size="9.5" font-family="Georgia, serif">Западный маяк</text>
+          <text x="48" y="175" fill="#4c3117" font-size="9.5" font-family="Georgia, serif">Западный маяк</text>
           <text x="64" y="96" fill="#5c3d1e" font-size="12" letter-spacing="3" font-family="Georgia, serif">МОРВЕН</text>
-          <!-- Meridian Ship current anchorage -->
-          <circle cx="192" cy="176" r="4.5" fill="#b8842c" stroke="#3e2610" stroke-width="1.2" />
-          <text x="199" y="180" fill="#4c3117" font-size="9.5" font-style="italic" font-family="Georgia, serif">«Меридиан» (рейд)</text>
+          <!-- Active Sea Route: Anchorage (166,262) -> Channel (146,216) -> Lighthouse (144,174) -> Approach (160,150) -> Port Caldera (174,136) -->
+          <path d="M 166 262 C 154 240, 146 226, 146 216 C 145 198, 143 184, 144 174 C 146 162, 154 155, 160 150 L 174 136"
+                fill="none" stroke="#1f5b6b" stroke-width="2.1" stroke-dasharray="4 3" />
+          <circle cx="166" cy="262" r="3.2" fill="#7c5628" stroke="#3e2610" stroke-width="1" />
+          <text x="174" y="266" fill="#4c3117" font-size="8.5" font-style="italic" font-family="Georgia, serif">Стоянка</text>
+          <circle id="atlas-wp-wp_channel" cx="146" cy="216" r="4" fill="#d49e40" stroke="#3e2610" stroke-width="1.2" />
+          <text x="153" y="219" fill="#3e2610" font-size="8.2" font-family="Georgia, serif">Пролив Морвена</text>
+          <circle id="atlas-wp-wp_lighthouse" cx="144" cy="174" r="4" fill="#d49e40" stroke="#3e2610" stroke-width="1.2" />
+          <circle id="atlas-wp-wp_approach" cx="160" cy="150" r="4" fill="#d49e40" stroke="#3e2610" stroke-width="1.2" />
+          <circle id="atlas-wp-wp_caldera_port" cx="174" cy="136" r="5" fill="#c94b34" stroke="#3e2610" stroke-width="1.4" />
+          <!-- Live moving Meridian ship icon (updated with live world X/Z & heading) -->
+          <g id="atlas-ship-marker" transform="translate(166,262) rotate(0)">
+            <circle cx="0" cy="0" r="8" fill="rgba(226,178,78,0.28)" stroke="#b8842c" stroke-width="1" />
+            <polygon points="0,-7 4.5,5 0,2.5 -4.5,5" fill="#182534" stroke="#f5d58c" stroke-width="1.1" />
+          </g>
           <!-- Anomalous dotted course line drifting east into uncharted ocean -->
           <path d="M 196 176 Q 290 198, 378 164" fill="none" stroke="#a63626" stroke-width="1.6" stroke-dasharray="5 4" />
           <!-- Uncharted sea label -->
@@ -157,6 +177,19 @@ export class AtlasModal {
 
     this.iliarPinBtn = mapPage.querySelector('#atlas-iliar-pin') as HTMLButtonElement;
     this.iliarContourGroup = mapPage.querySelector('#atlas-iliar-contour') as unknown as SVGGElement;
+    this.shipMarkerGroup = mapPage.querySelector('#atlas-ship-marker') as unknown as SVGGElement;
+    for (const wp of CALDERA_SEA_ROUTE) {
+      const node = mapPage.querySelector(`#atlas-wp-${wp.id}`) as SVGCircleElement | null;
+      if (node) this.waypointNodes.set(wp.id, node);
+    }
+
+    this.routeSummaryEl = document.createElement('div');
+    this.routeSummaryEl.id = 'atlas-route-summary';
+    this.routeSummaryEl.className = 'atlas-route-summary';
+    this.routeSummaryEl.innerHTML =
+      '<span>Маршрут: <strong>Стоянка → Порт Кальдера</strong></span><span id="atlas-route-dist">Дистанция: ~265 м</span>';
+    mapPage.appendChild(this.routeSummaryEl);
+
     this.iliarPinBtn.addEventListener('click', () => this.triggerIliarInspection());
 
     // --- RIGHT PAGE: Registry Lookup & Self-Inscribing Atlas Ledger ---
@@ -226,6 +259,42 @@ export class AtlasModal {
 
   public dispose(): void {
     this.clearRevealTimer();
+  }
+
+  /**
+   * Projects the Meridian's live world position, heading, and achieved waypoints onto the antique SVG chart.
+   */
+  public updateNavigation(nav: ShipNavigationSnapshot): void {
+    // World X in [-80..80] -> SVG X around 166 + x * 0.72; World Z in [0..-264] -> SVG Y in [262..136]
+    const sx = Math.max(40, Math.min(340, 166 + nav.x * 0.56));
+    const sy = Math.max(90, Math.min(320, 262 + (nav.z / -264) * (136 - 262)));
+    this.shipMarkerGroup.setAttribute(
+      'transform',
+      `translate(${sx.toFixed(1)},${sy.toFixed(1)}) rotate(${nav.compassDeg.toFixed(1)})`
+    );
+
+    const reachedSet = new Set(nav.reachedWaypointIds);
+    for (const wp of CALDERA_SEA_ROUTE) {
+      const node = this.waypointNodes.get(wp.id);
+      if (!node) continue;
+      if (reachedSet.has(wp.id)) {
+        node.setAttribute('fill', '#4ca67a');
+        node.setAttribute('r', wp.isPort ? '5.5' : '4.5');
+      } else if (nav.activeWaypoint?.id === wp.id) {
+        node.setAttribute('fill', '#f0b84e');
+        node.setAttribute('r', '5.5');
+      } else {
+        node.setAttribute('fill', wp.isPort ? '#c94b34' : '#d49e40');
+        node.setAttribute('r', wp.isPort ? '5' : '3.8');
+      }
+    }
+
+    const distText = nav.arrivedAtCaldera
+      ? 'Ошвартован в порту Кальдера ✓'
+      : `До Кальдеры: ${Math.round(nav.distanceToCalderaMeters)} м · Цель: ${
+          nav.activeWaypoint?.shortLabel ?? 'Порт Кальдера'
+        } (${Math.round(nav.distanceToTargetMeters)} м)`;
+    this.routeSummaryEl.innerHTML = `<span>Курс: <strong>${Math.round(nav.compassDeg)}°</strong> · Ветер: ${nav.wind.speedKnots.toFixed(1)} уз. (${nav.pointOfSail.labelRu})</span><span>${distText}</span>`;
   }
 
   /**

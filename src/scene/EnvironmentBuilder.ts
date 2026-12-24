@@ -74,13 +74,25 @@ interface MistSprite {
   phase: number;
 }
 
+interface FloatingHarborProp {
+  group: THREE.Object3D;
+  baseY: number;
+  phase: number;
+  rollAmp: number;
+}
+
+/** Shifts existing coastal cliffs/city/lighthouse by -140m Z to create a full 330m navigable bay to Port Caldera */
+const COAST_OFFSET_Z = -140;
+
 export class EnvironmentBuilder {
   public readonly root: THREE.Group;
 
   private readonly oceanUniforms: Record<string, THREE.IUniform>;
+  private oceanMesh: THREE.Mesh | null = null;
   private readonly mistSprites: MistSprite[] = [];
   private readonly cloudSprites: MistSprite[] = [];
   private readonly birds: BirdAgent[] = [];
+  private readonly floatingHarborProps: FloatingHarborProp[] = [];
   private readonly mistMaterials: THREE.MeshBasicMaterial[] = [];
   private readonly cloudMaterials: THREE.MeshBasicMaterial[] = [];
   private lighthouseBeamPivot: THREE.Object3D | null = null;
@@ -155,6 +167,8 @@ export class EnvironmentBuilder {
       })
     );
     this.createAncientCoastalCity(stoneMat, goldRoofMat, verdigrisMat);
+    this.buildHistoricPortCaldera(stoneMat, goldRoofMat, verdigrisMat, textures);
+    this.buildChannelBuoys(goldRoofMat);
 
     // 5. Sea Mist, Drifting Sky Clouds, Soaring Seabirds & Sunlit Dust Motes
     this.createSeaMist(textures.softMist, initialPalette);
@@ -199,7 +213,42 @@ export class EnvironmentBuilder {
     this.weatherWindScale = THREE.MathUtils.clamp(windScale, 0.25, 2.5);
     this.weatherMistScale = THREE.MathUtils.clamp(mistScale, 0.2, 2.2);
     this.oceanUniforms.uWaveScale!.value = THREE.MathUtils.lerp(0.65, 1.45, (this.weatherWindScale - 0.25) / 2.25);
+    this.oceanUniforms.uWindStrength!.value = this.weatherWindScale;
     this.refreshMistOpacity();
+  }
+
+  public setOceanShipTelemetry(
+    shipX: number,
+    shipZ: number,
+    shipHeading: number,
+    speedNorm: number,
+    turnRateRad: number,
+    windScale: number,
+    harborProximity: number
+  ): void {
+    const posUniform = this.oceanUniforms.uShipPos!.value as THREE.Vector2;
+    posUniform.set(shipX, shipZ);
+    this.oceanUniforms.uShipHeading!.value = shipHeading;
+    this.oceanUniforms.uShipSpeed!.value = THREE.MathUtils.clamp(speedNorm, 0, 1.3);
+    this.oceanUniforms.uShipTurnRate!.value = THREE.MathUtils.clamp(turnRateRad, -0.5, 0.5);
+    this.oceanUniforms.uWindStrength!.value = THREE.MathUtils.clamp(windScale, 0.5, 1.8);
+
+    const harborCalm = 1 - harborProximity * 0.52;
+    this.oceanUniforms.uWaveScale!.value =
+      THREE.MathUtils.lerp(0.65, 1.45, (windScale - 0.55) / 1.1) * harborCalm;
+
+    // Snap ocean grid mesh to integer grid step (2400/180 = 13.3333m) around the ship => infinite water, zero vertex shimmer!
+    if (this.oceanMesh) {
+      const cell = 2400 / 180;
+      this.oceanMesh.position.x = Math.round(shipX / cell) * cell;
+      this.oceanMesh.position.z = Math.round((shipZ - 120) / cell) * cell;
+    }
+
+    // Keep sunlit sea-spray dust motes gently following the Meridian across the bay
+    if (this.deckMotes) {
+      this.deckMotes.position.x = shipX;
+      this.deckMotes.position.z = shipZ;
+    }
   }
 
   private refreshMistOpacity(): void {
@@ -214,6 +263,7 @@ export class EnvironmentBuilder {
     this.mistSprites.length = 0;
     this.cloudSprites.length = 0;
     this.birds.length = 0;
+    this.floatingHarborProps.length = 0;
     this.mistMaterials.length = 0;
     this.cloudMaterials.length = 0;
   }
@@ -230,6 +280,13 @@ export class EnvironmentBuilder {
     if (this.citadelRings) {
       this.citadelRings.rotation.y = elapsed * 0.28;
       this.citadelRings.rotation.z = Math.sin(elapsed * 0.35) * 0.14;
+    }
+
+    // Bobbing moored harbor merchant vessels & channel marker buoys
+    for (const f of this.floatingHarborProps) {
+      f.group.position.y = f.baseY + Math.sin(elapsed * 1.15 + f.phase) * 0.14;
+      f.group.rotation.z = Math.sin(elapsed * 0.92 + f.phase) * f.rollAmp;
+      f.group.rotation.x = Math.cos(elapsed * 0.78 + f.phase) * f.rollAmp * 0.6;
     }
 
     // Drift sea mist gently & keep facing camera cleanly horizontally
@@ -282,6 +339,11 @@ export class EnvironmentBuilder {
       uTime: { value: 0 },
       uDetailLevel: { value: 3 },
       uWaveScale: { value: 1.0 },
+      uWindStrength: { value: 1.0 },
+      uShipPos: { value: new THREE.Vector2(0, 0) },
+      uShipHeading: { value: 0 },
+      uShipSpeed: { value: 0 },
+      uShipTurnRate: { value: 0 },
       uSunDirection: { value: palette.sunDirection.clone() },
       uSunColor: { value: palette.sunColor.clone() },
       uFogColor: { value: palette.fogColor.clone() },
@@ -295,6 +357,7 @@ export class EnvironmentBuilder {
     const vertexShader = /* glsl */ `
       uniform float uTime;
       uniform float uWaveScale;
+      uniform vec2 uShipPos;
       varying vec3 vWorldPos;
       varying float vWaveHeight;
 
@@ -306,8 +369,8 @@ export class EnvironmentBuilder {
         vec4 worldPos = modelMatrix * vec4(position, 1.0);
         vec2 p = worldPos.xz;
 
-        // Distance fade on vertex displacement to keep horizon crisp and artifact-free
-        float dist = length(p);
+        // Distance fade centered on ship so swells remain crisp all along the voyage to Caldera
+        float dist = length(p - uShipPos);
         float swellScale = smoothstep(950.0, 60.0, dist) * uWaveScale;
 
         float h = 0.0;
@@ -327,6 +390,11 @@ export class EnvironmentBuilder {
     const fragmentShader = /* glsl */ `
       uniform float uTime;
       uniform float uDetailLevel;
+      uniform float uWindStrength;
+      uniform vec2 uShipPos;
+      uniform float uShipHeading;
+      uniform float uShipSpeed;
+      uniform float uShipTurnRate;
       uniform vec3 uSunDirection;
       uniform vec3 uSunColor;
       uniform vec3 uFogColor;
@@ -393,9 +461,9 @@ export class EnvironmentBuilder {
         float skyGrad = clamp(R.y * 1.9 + 0.14, 0.0, 1.0);
         vec3 skyReflect = mix(mix(uWaterShallow, uSkyHorizon, 0.55), uSkyZenith, pow(skyGrad, 0.55));
 
-        // Shallow turquoise glow near the crescent coastal bay (z ~ -120..-240)
-        float coastProximity = smoothstep(-55.0, -155.0, vWorldPos.z) * smoothstep(-320.0, -155.0, vWorldPos.z);
-        float baySides = smoothstep(230.0, 40.0, abs(vWorldPos.x - 10.0));
+        // Shallow turquoise glow near the crescent coastal bay & Port Caldera basin (z ~ -240..-380)
+        float coastProximity = smoothstep(-190.0, -295.0, vWorldPos.z) * smoothstep(-460.0, -295.0, vWorldPos.z);
+        float baySides = smoothstep(240.0, 35.0, abs(vWorldPos.x - 10.0));
         float shallowMask = clamp(coastProximity * baySides * 0.85, 0.0, 1.0);
 
         // Subtle emerald-turquoise subsurface scattering through sunlit wave crests
@@ -415,21 +483,54 @@ export class EnvironmentBuilder {
         float crispGlint = pow(NdotH, 480.0) * 3.8;
         color += uSunColor * (broadSpec + crispGlint) * smoothstep(-0.02, 0.14, L.y);
 
-        // Subtle soft sea-foam ring lapping around the Meridian's wooden hull & distant shoreline cliffs
-        vec2 shipRel = vWorldPos.xz / vec2(4.2, 13.5);
-        float shipEll = length(shipRel);
-        float hullFoam = smoothstep(1.32, 0.96, shipEll) * smoothstep(0.75, 0.95, shipEll);
+        // --- DYNAMIC SHIP-LOCAL FOAM, BOW SPRAY & CURVED KELVIN STERN WAKE ---
+        vec2 relWorld = vWorldPos.xz - uShipPos;
+        float ch = cos(uShipHeading);
+        float sh = sin(uShipHeading);
+        // Forward = (-sh, -ch), Right = (ch, -sh), Aft = (sh, ch)
+        float localRight = relWorld.x * ch - relWorld.y * sh;
+        float localAft = relWorld.x * sh + relWorld.y * ch;
+
         float foamNoise = noise(vWorldPos.xz * 1.45 + vec2(uTime * 0.62, -uTime * 0.35));
-        float foamMask = hullFoam * smoothstep(0.30, 0.70, foamNoise) * 0.58;
+        float fineFoam = noise(vWorldPos.xz * 3.1 - vec2(uTime * 0.85, uTime * 0.55));
+
+        // 1. Soft water-line hull foam lapping around the moving Meridian
+        vec2 shipEllVec = vec2(localRight / 4.2, localAft / 13.5);
+        float shipEll = length(shipEllVec);
+        float hullFoam = smoothstep(1.34, 0.96, shipEll) * smoothstep(0.75, 0.95, shipEll);
+        float foamMask = hullFoam * smoothstep(0.28, 0.70, foamNoise) * (0.52 + uShipSpeed * 0.35);
+
+        // 2. Dynamic Bow Wave Foam breaking into a frothy V-crest ahead of the stem
+        float bowZ = localAft + 12.2; // 0 right at the bow cutwater, >0 aft along cheeks
+        float bowBand = smoothstep(-2.4, 0.6, bowZ) * smoothstep(14.5, 0.8, bowZ);
+        float bowVDist = abs(abs(localRight) - max(0.0, bowZ * 0.38 + 0.6));
+        float bowCrest = bowBand * smoothstep(2.4, 0.15, bowVDist) * smoothstep(0.24, 0.74, fineFoam);
+        foamMask += bowCrest * clamp(uShipSpeed * 1.05, 0.0, 0.95);
+
+        // 3. Dynamic Curved Kelvin Stern Wake curving organically with turn rate!
+        float wakeLen = 14.0 + uShipSpeed * 52.0;
+        float aftDist = localAft - 8.8;
+        if (aftDist > 0.0 && aftDist < wakeLen && uShipSpeed > 0.04) {
+          float wakeT = aftDist / wakeLen; // 0 at stern .. 1 at far tail
+          // Bend wake centerline opposite to ship turn rate so the trail curves cleanly through turns
+          float curvedRight = localRight + uShipTurnRate * aftDist * aftDist * 0.015;
+          float vArmPos = 2.1 + aftDist * 0.29;
+          float vArmMask = smoothstep(2.5 + wakeT * 3.4, 0.25, abs(abs(curvedRight) - vArmPos));
+          float centerWash = smoothstep(2.6 + wakeT * 3.8, 0.0, abs(curvedRight)) * 0.68;
+          float wakeFade = (1.0 - wakeT) * (1.0 - wakeT) * smoothstep(0.0, 3.5, aftDist);
+          float wakeFoamNoise = smoothstep(0.22, 0.78, foamNoise * 0.65 + fineFoam * 0.35);
+          foamMask += (vArmMask * 0.85 + centerWash) * wakeFade * wakeFoamNoise * clamp(uShipSpeed * 1.1, 0.0, 0.92);
+        }
 
         // Animated coastal surf foam washing softly along the crescent shoreline & rocky stacks
-        float shoreBand = smoothstep(-105.0, -138.0, vWorldPos.z) * smoothstep(-195.0, -142.0, vWorldPos.z);
+        float shoreBand = smoothstep(-245.0, -278.0, vWorldPos.z) * smoothstep(-335.0, -282.0, vWorldPos.z);
         float surfWave = sin(vWorldPos.z * 0.42 + uTime * 1.35 + foamNoise * 3.0) * 0.5 + 0.5;
         foamMask += shoreBand * smoothstep(0.55, 0.92, surfWave) * 0.24;
 
-        // Subtle crest whitecaps on stronger swells
-        foamMask += smoothstep(0.75, 0.92, hC) * smoothstep(260.0, 20.0, camDist) * 0.14;
-        color = mix(color, mix(vec3(0.92, 0.95, 0.97), uSkyHorizon, 0.35), clamp(foamMask, 0.0, 0.68));
+        // Wind-driven ocean crest whitecaps on stronger swells
+        float windWhitecap = smoothstep(0.76 - (uWindStrength - 1.0) * 0.14, 0.92, hC);
+        foamMask += windWhitecap * smoothstep(260.0, 20.0, camDist) * (0.12 + max(0.0, uWindStrength - 0.8) * 0.18);
+        color = mix(color, mix(vec3(0.93, 0.96, 0.98), uSkyHorizon, 0.32), clamp(foamMask, 0.0, 0.78));
 
         // Seamless exponential atmospheric fog matching THREE.FogExp2
         float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * camDist * camDist);
@@ -453,6 +554,7 @@ export class EnvironmentBuilder {
     const ocean = new THREE.Mesh(geo, mat);
     ocean.position.set(0, 0, -240);
     ocean.name = 'EydorOcean';
+    this.oceanMesh = ocean;
     this.root.add(ocean);
 
     return uniforms;
@@ -524,7 +626,7 @@ export class EnvironmentBuilder {
     });
 
     const mountains = new THREE.Mesh(geo, mountainMat);
-    mountains.position.set(0, -1, -550);
+    mountains.position.set(0, -1, -550 + COAST_OFFSET_Z);
     mountains.name = 'EydorMountainRange';
     this.root.add(mountains);
   }
@@ -590,28 +692,28 @@ export class EnvironmentBuilder {
     };
 
     // Main Eastern City Cliff Massif (Caldera / Ancient Eydor headland)
-    buildCliffIsland(76, -198, 92, 74, 46, 33, 1.2);
+    buildCliffIsland(76, -198 + COAST_OFFSET_Z, 92, 74, 46, 33, 1.2);
     // Lower harbor terrace jutting toward the bay
-    buildCliffIsland(34, -158, 36, 30, 17, 11, 4.7);
+    buildCliffIsland(34, -158 + COAST_OFFSET_Z, 36, 30, 17, 11, 4.7);
     // Far Eastern coastal continuation ridge
-    buildCliffIsland(215, -245, 115, 88, 64, 0, 8.3);
+    buildCliffIsland(215, -245 + COAST_OFFSET_Z, 115, 88, 64, 0, 8.3);
 
     // Western Rocky Headland & Lighthouse Promontory
-    buildCliffIsland(-108, -175, 76, 66, 44, 0, 12.1);
-    buildCliffIsland(-56, -128, 23, 21, 20, 15.5, 15.4);
+    buildCliffIsland(-108, -175 + COAST_OFFSET_Z, 76, 66, 44, 0, 12.1);
+    buildCliffIsland(-56, -128 + COAST_OFFSET_Z, 23, 21, 20, 15.5, 15.4);
     // Far Western misty cliff spur
-    buildCliffIsland(-245, -210, 105, 82, 58, 0, 19.6);
+    buildCliffIsland(-245, -210 + COAST_OFFSET_Z, 105, 82, 58, 0, 19.6);
 
-    // Dramatic jagged sea stacks & offshore basalt islets framing the bay
+    // Dramatic jagged sea stacks framing the navigable Morven Channel without blocking the fairway
     const seaStacks: Array<[number, number, number, number, number]> = [
-      [-14, -144, 9.5, 22, 8.5], // Western aqueduct bastion islet
-      [-82, -104, 7.5, 16, 6.5],
-      [-35, -96, 5.2, 10.5, 4.8],
-      [18, -112, 5.6, 9.5, 5.2],
-      [126, -135, 11, 24, 9.5],
-      [-148, -118, 12, 27, 10],
-      [158, -162, 14, 31, 12],
-      [-42, -168, 9, 19, 8],
+      [-14, -144 + COAST_OFFSET_Z, 8.5, 22, 7.5],
+      [-82, -104 + COAST_OFFSET_Z, 7.5, 16, 6.5],
+      [-64, -182, 6.0, 13.0, 5.4],
+      [36, -212, 6.2, 11.5, 5.5],
+      [126, -135 + COAST_OFFSET_Z, 11, 24, 9.5],
+      [-148, -118 + COAST_OFFSET_Z, 12, 27, 10],
+      [158, -162 + COAST_OFFSET_Z, 14, 31, 12],
+      [-48, -168 + COAST_OFFSET_Z, 8.5, 19, 7.5],
     ];
 
     const stackMat = (cliffMat as THREE.MeshStandardMaterial).clone();
@@ -653,12 +755,12 @@ export class EnvironmentBuilder {
     const placements: Array<[number, number, number, number]> = [];
     // Clusters along eastern cliff rims & western headland
     const clusters: Array<{ cx: number; cz: number; y: number; r: number; count: number }> = [
-      { cx: 50, cz: -175, y: 24, r: 22, count: 48 },
-      { cx: 95, cz: -205, y: 31, r: 28, count: 55 },
-      { cx: 28, cz: -158, y: 11, r: 16, count: 28 },
-      { cx: -86, cz: -156, y: 22, r: 24, count: 52 },
-      { cx: -125, cz: -182, y: 29, r: 30, count: 48 },
-      { cx: -58, cz: -129, y: 15.5, r: 10, count: 16 },
+      { cx: 50, cz: -175 + COAST_OFFSET_Z, y: 24, r: 22, count: 48 },
+      { cx: 95, cz: -205 + COAST_OFFSET_Z, y: 31, r: 28, count: 55 },
+      { cx: 28, cz: -158 + COAST_OFFSET_Z, y: 11, r: 16, count: 28 },
+      { cx: -86, cz: -156 + COAST_OFFSET_Z, y: 22, r: 24, count: 52 },
+      { cx: -125, cz: -182 + COAST_OFFSET_Z, y: 29, r: 30, count: 48 },
+      { cx: -58, cz: -129 + COAST_OFFSET_Z, y: 15.5, r: 10, count: 16 },
     ];
 
     let idxSeed = 1;
@@ -701,6 +803,7 @@ export class EnvironmentBuilder {
   ): void {
     const cityGroup = new THREE.Group();
     cityGroup.name = 'AncientCityCaldera';
+    cityGroup.position.z = COAST_OFFSET_Z;
 
     const warmWindowMat = new THREE.MeshStandardMaterial({
       color: '#ffd999',
@@ -998,6 +1101,281 @@ export class EnvironmentBuilder {
     sail.position.set(0, 6.8, -0.7);
     vessel.add(hull, mast, sail);
     parent.add(vessel);
+  }
+
+  /**
+   * Task 5: Historic Port Caldera commercial waterfront extending the existing terraced city.
+   * Built from dressed stone quays, timber cargo piers, dockside cranes, arched trade warehouses,
+   * harbor gate walls/towers, and moored merchant brigs around the arrival berth (16, -264).
+   */
+  private buildHistoricPortCaldera(
+    stoneMat: THREE.Material,
+    goldRoofMat: THREE.Material,
+    verdigrisMat: THREE.Material,
+    textures: ProceduralTexturePack
+  ): void {
+    const portGroup = new THREE.Group();
+    portGroup.name = 'HistoricPortCaldera';
+
+    const timberMat = new THREE.MeshStandardMaterial({
+      map: textures.darkOak.map,
+      color: '#6b4c32',
+      roughness: 0.86,
+      metalness: 0.04,
+    });
+    const crateMat = new THREE.MeshStandardMaterial({
+      map: textures.crateWood.map,
+      color: '#8f6c44',
+      roughness: 0.88,
+    });
+    const terracottaMat = new THREE.MeshStandardMaterial({
+      color: '#8a4c36',
+      roughness: 0.84,
+      metalness: 0.04,
+    });
+    const ironMat = new THREE.MeshStandardMaterial({
+      color: '#2d3136',
+      roughness: 0.52,
+      metalness: 0.78,
+    });
+    const lanternGlowMat = new THREE.MeshStandardMaterial({
+      color: '#ffe0a0',
+      emissive: '#ff9b36',
+      emissiveIntensity: 2.3,
+      roughness: 0.25,
+    });
+    const sailClothMat = new THREE.MeshStandardMaterial({
+      color: '#c6ba9f',
+      roughness: 0.9,
+      side: THREE.DoubleSide,
+    });
+
+    // 1. Main Dressed-Stone Commercial Quay & Waterfront Esplanade right beside arrival berth (16, -264)
+    const mainQuay = new THREE.Mesh(new THREE.BoxGeometry(64, 5.2, 16), stoneMat);
+    mainQuay.position.set(42, 1.3, -278);
+    mainQuay.rotation.y = 0.24;
+    mainQuay.receiveShadow = true;
+    portGroup.add(mainQuay);
+
+    // Arrival berth dressed-stone stone apron jutting smoothly alongside (16, -264)
+    const arrivalPier = new THREE.Mesh(new THREE.BoxGeometry(10.5, 4.6, 26), stoneMat);
+    arrivalPier.position.set(27.5, 1.0, -263);
+    arrivalPier.rotation.y = -0.34;
+    arrivalPier.receiveShadow = true;
+    portGroup.add(arrivalPier);
+
+    // Stone parapet cap & iron mooring bollards along the arrival pier
+    for (let i = 0; i < 5; i++) {
+      const t = (i - 2) * 5.2;
+      const bx = 27.5 - Math.cos(0.34) * 4.4 - Math.sin(-0.34) * t;
+      const bz = -263 + Math.sin(0.34) * 4.4 - Math.cos(-0.34) * t;
+      const bollard = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.34, 0.95, 8), ironMat);
+      bollard.position.set(bx, 3.65, bz);
+      portGroup.add(bollard);
+    }
+
+    // Warm arrival pier gate lanterns marking the Port Caldera berthing slip clearly from open sea
+    for (const [lx, lz] of [
+      [23.2, -251.5],
+      [27.2, -272.5],
+      [40.5, -266.0],
+      [54.5, -271.5],
+    ] as const) {
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.19, 4.6, 8), timberMat);
+      post.position.set(lx, 5.4, lz);
+      const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.45, 8, 8), lanternGlowMat);
+      lamp.position.set(lx, 7.85, lz);
+      portGroup.add(post, lamp);
+    }
+
+    // 2. Two Heavy Timber Cargo Piers extending out on oak pilings into the harbor basin
+    const buildTimberPier = (px: number, pz: number, rotY: number, length: number) => {
+      const pier = new THREE.Group();
+      pier.position.set(px, 2.5, pz);
+      pier.rotation.y = rotY;
+      const deck = new THREE.Mesh(new THREE.BoxGeometry(5.2, 0.42, length), timberMat);
+      deck.receiveShadow = true;
+      pier.add(deck);
+      const pilingGeo = new THREE.CylinderGeometry(0.24, 0.28, 6.2, 7);
+      for (let z = -length * 0.45; z <= length * 0.45; z += 4.2) {
+        for (const sx of [-2.1, 2.1]) {
+          const piling = new THREE.Mesh(pilingGeo, timberMat);
+          piling.position.set(sx, -2.9, z);
+          pier.add(piling);
+        }
+      }
+      // Stacked trade barrels & cargo crates on pier deck
+      const crate1 = new THREE.Mesh(new THREE.BoxGeometry(1.3, 1.15, 1.3), crateMat);
+      crate1.position.set(1.2, 0.78, -2.2);
+      const crate2 = new THREE.Mesh(new THREE.BoxGeometry(1.0, 0.95, 1.1), crateMat);
+      crate2.position.set(1.1, 0.68, -0.7);
+      const crate3 = new THREE.Mesh(new THREE.BoxGeometry(0.85, 0.85, 0.85), crateMat);
+      crate3.position.set(1.15, 1.75, -1.9);
+      pier.add(crate1, crate2, crate3);
+      portGroup.add(pier);
+    };
+    buildTimberPier(42, -262, 0.22, 18);
+    buildTimberPier(58, -267, 0.3, 21);
+
+    // 3. Three Wooden Harbor Dockside Cargo Cranes with angled jibs & suspended crates
+    const buildHarborCrane = (cx: number, cy: number, cz: number, rotY: number) => {
+      const crane = new THREE.Group();
+      crane.position.set(cx, cy, cz);
+      crane.rotation.y = rotY;
+      const base = new THREE.Mesh(new THREE.BoxGeometry(2.4, 2.2, 2.4), stoneMat);
+      base.position.y = 1.1;
+      const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.36, 9.5, 8), timberMat);
+      mast.position.y = 6.2;
+      const jib = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.36, 8.6), timberMat);
+      jib.position.set(0, 9.2, 3.2);
+      jib.rotation.x = -0.35;
+      const strut = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.24, 5.2), timberMat);
+      strut.position.set(0, 6.2, 2.1);
+      strut.rotation.x = -0.82;
+      const rope = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 4.8, 5), ironMat);
+      rope.position.set(0, 7.6, 6.8);
+      const slingCrate = new THREE.Mesh(new THREE.BoxGeometry(1.45, 1.25, 1.45), crateMat);
+      slingCrate.position.set(0, 4.9, 6.8);
+      crane.add(base, mast, jib, strut, rope, slingCrate);
+      portGroup.add(crane);
+    };
+    buildHarborCrane(29.5, 3.2, -262.5, -1.6);
+    buildHarborCrane(43.5, 3.4, -271.5, -0.3);
+    buildHarborCrane(59.5, 3.4, -276.5, 0.1);
+
+    // 4. Five Historic Stone-and-Timber Harbor Warehouses with Arched Doors & Terracotta Roofs
+    const warehouseSpecs: Array<[number, number, number, number, number, number, number]> = [
+      [34.5, 3.8, -280.5, 11.5, 8.2, 9.5, 0.24],
+      [48.0, 3.8, -284.0, 12.5, 9.0, 10.2, 0.24],
+      [62.5, 4.0, -287.5, 13.0, 8.6, 9.8, 0.26],
+      [25.5, 4.2, -279.0, 8.8, 7.4, 8.4, -0.22],
+      [75.5, 4.8, -291.0, 11.0, 8.4, 9.2, 0.3],
+    ];
+    for (const [wx, wy, wz, w, h, d, ry] of warehouseSpecs) {
+      const wh = new THREE.Group();
+      wh.position.set(wx, wy, wz);
+      wh.rotation.y = ry;
+      const body = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), stoneMat);
+      body.position.y = h * 0.5;
+      // Pitched terracotta gable roof
+      const roof = new THREE.Mesh(new THREE.ConeGeometry(Math.max(w, d) * 0.76, h * 0.52, 4), terracottaMat);
+      roof.position.y = h + h * 0.26;
+      roof.rotation.y = Math.PI * 0.25;
+      // Recessed timber cargo door & warm upper office windows
+      const door = new THREE.Mesh(new THREE.BoxGeometry(w * 0.32, h * 0.44, 0.35), timberMat);
+      door.position.set(0, h * 0.22, d * 0.5 + 0.05);
+      const upperWin = new THREE.Mesh(new THREE.BoxGeometry(w * 0.55, 1.15, 0.3), lanternGlowMat);
+      upperWin.position.set(0, h * 0.72, d * 0.5 + 0.04);
+      wh.add(body, roof, door, upperWin);
+      portGroup.add(wh);
+    }
+
+    // 5. Harbor Defense Seawall Mole & Twin Entrance Bastion Watchtowers framing outer harbor approach
+    const moleWall = new THREE.Mesh(new THREE.BoxGeometry(36, 5.4, 6.2), stoneMat);
+    moleWall.position.set(-28, 1.6, -246);
+    moleWall.rotation.y = -0.35;
+    portGroup.add(moleWall);
+
+    const buildHarborGateTower = (tx: number, tz: number, domeMat: THREE.Material) => {
+      const tower = new THREE.Group();
+      tower.position.set(tx, 0, tz);
+      const plinth = new THREE.Mesh(new THREE.CylinderGeometry(5.6, 6.8, 5.5, 10), stoneMat);
+      plinth.position.y = 2.0;
+      const shaft = new THREE.Mesh(new THREE.CylinderGeometry(4.0, 4.9, 14.5, 10), stoneMat);
+      shaft.position.y = 11.8;
+      const parapet = new THREE.Mesh(new THREE.CylinderGeometry(4.9, 4.2, 2.2, 10), stoneMat);
+      parapet.position.y = 19.6;
+      const beacon = new THREE.Mesh(new THREE.CylinderGeometry(2.4, 2.4, 3.0, 10), lanternGlowMat);
+      beacon.position.y = 22.0;
+      const cap = new THREE.Mesh(new THREE.ConeGeometry(3.5, 5.6, 10), domeMat);
+      cap.position.y = 26.2;
+      tower.add(plinth, shaft, parapet, beacon, cap);
+      portGroup.add(tower);
+    };
+    buildHarborGateTower(-18, -241, verdigrisMat); // Western mole bastion
+    buildHarborGateTower(26, -244, goldRoofMat);   // Eastern harbor quay bastion
+
+    // 6. Four Detailed Moored Merchant Ships bobbing gently inside Port Caldera's harbor basin
+    const mooredSpecs: Array<[number, number, number, number]> = [
+      [35, -249, -0.55, 0.2],
+      [51, -252, 0.18, 1.4],
+      [66, -261, 0.42, 2.7],
+      [6, -284, -1.15, 3.9],
+    ];
+    for (const [mx, mz, ry, phase] of mooredSpecs) {
+      const ship = new THREE.Group();
+      ship.position.set(mx, 0.3, mz);
+      ship.rotation.y = ry;
+
+      const hull = new THREE.Mesh(new THREE.BoxGeometry(4.2, 2.4, 15.5), timberMat);
+      hull.position.y = 0.9;
+      const bow = new THREE.Mesh(new THREE.ConeGeometry(2.5, 4.2, 4), timberMat);
+      bow.rotation.x = -Math.PI * 0.5;
+      bow.rotation.z = Math.PI * 0.25;
+      bow.position.set(0, 1.0, -9.2);
+      const cabin = new THREE.Mesh(new THREE.BoxGeometry(3.8, 1.6, 4.2), timberMat);
+      cabin.position.set(0, 2.6, 5.2);
+      ship.add(hull, bow, cabin);
+
+      for (const [mzOff, mH] of [
+        [-2.8, 15.5],
+        [2.2, 13.0],
+      ] as const) {
+        const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.24, mH, 8), timberMat);
+        mast.position.set(0, mH * 0.5 + 1.4, mzOff);
+        const yard1 = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.1, 6.8, 6), timberMat);
+        yard1.rotation.z = Math.PI * 0.5;
+        yard1.position.set(0, mH * 0.55 + 1.4, mzOff - 0.15);
+        const furled = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.24, 6.1, 8), sailClothMat);
+        furled.rotation.z = Math.PI * 0.5;
+        furled.position.set(0, mH * 0.55 + 1.15, mzOff - 0.18);
+        ship.add(mast, yard1, furled);
+      }
+
+      const sternLamp = new THREE.Mesh(new THREE.SphereGeometry(0.32, 8, 8), lanternGlowMat);
+      sternLamp.position.set(0, 3.9, 7.45);
+      ship.add(sternLamp);
+
+      portGroup.add(ship);
+      this.floatingHarborProps.push({ group: ship, baseY: 0.3, phase, rollAmp: 0.025 });
+    }
+
+    this.root.add(portGroup);
+  }
+
+  /**
+   * Illuminated wooden & brass maritime channel marker buoys along the fairway to Port Caldera.
+   */
+  private buildChannelBuoys(brassMat: THREE.Material): void {
+    const buoyCoords: Array<[number, number, number]> = [
+      [-22, -96, 0.0],  // Waypoint 1: Morven Channel
+      [-24, -188, 1.9], // Waypoint 2: Western Lighthouse Narrows
+      [-4, -238, 3.6],  // Waypoint 3: Caldera Harbor Approach
+    ];
+
+    const buoyBodyMat = new THREE.MeshStandardMaterial({ color: '#7d2820', roughness: 0.78 });
+    const glowMat = new THREE.MeshStandardMaterial({
+      color: '#ffe5a8',
+      emissive: '#ffaa38',
+      emissiveIntensity: 2.8,
+      roughness: 0.2,
+    });
+
+    for (const [bx, bz, phase] of buoyCoords) {
+      const buoy = new THREE.Group();
+      buoy.position.set(bx, 0.1, bz);
+
+      const floatBase = new THREE.Mesh(new THREE.CylinderGeometry(1.15, 0.85, 1.1, 10), buoyBodyMat);
+      floatBase.position.y = 0.2;
+      const cage = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 0.72, 2.8, 6, 1, true), brassMat);
+      cage.position.y = 2.0;
+      const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.42, 10, 8), glowMat);
+      lamp.position.y = 3.6;
+      buoy.add(floatBase, cage, lamp);
+
+      this.root.add(buoy);
+      this.floatingHarborProps.push({ group: buoy, baseY: 0.1, phase, rollAmp: 0.085 });
+    }
   }
 
   private createSeaMist(mistTex: THREE.CanvasTexture, palette: AtmospherePalette): void {

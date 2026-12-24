@@ -34,6 +34,7 @@ export class InputManager {
 
   private onTogglePause?: () => void;
   private onToggleJournal?: () => void;
+  private onToggleAtlas?: () => void;
   private onToggleCameraMode?: () => void;
   private onToggleHeroCloseup?: () => void;
   private onToggleControls?: () => void;
@@ -65,6 +66,7 @@ export class InputManager {
   public setShortcuts(handlers: {
     onTogglePause: () => void;
     onToggleJournal: () => void;
+    onToggleAtlas?: () => void;
     onToggleCameraMode: () => void;
     onToggleHeroCloseup: () => void;
     onToggleControls: () => void;
@@ -72,6 +74,7 @@ export class InputManager {
   }): void {
     this.onTogglePause = handlers.onTogglePause;
     this.onToggleJournal = handlers.onToggleJournal;
+    this.onToggleAtlas = handlers.onToggleAtlas;
     this.onToggleCameraMode = handlers.onToggleCameraMode;
     this.onToggleHeroCloseup = handlers.onToggleHeroCloseup;
     this.onToggleControls = handlers.onToggleControls;
@@ -175,6 +178,12 @@ export class InputManager {
     if (e.code === 'KeyJ' && !e.repeat) {
       e.preventDefault();
       this.onToggleJournal?.();
+      return;
+    }
+
+    if (e.code === 'KeyM' && !e.repeat) {
+      e.preventDefault();
+      this.onToggleAtlas?.();
       return;
     }
 

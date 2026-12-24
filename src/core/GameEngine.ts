@@ -14,7 +14,9 @@ import { WorldScene } from '../scene/WorldScene';
 import { QUALITY_PROFILES, SettingsManager } from '../settings/SettingsManager';
 import { EngineExtensionRegistry } from '../systems/EngineExtensionRegistry';
 import { JournalSystem } from '../systems/JournalSystem';
+import { ShipNavigationSystem, type ShipHelmInput } from '../systems/ShipNavigationSystem';
 import { StorySequenceSystem } from '../systems/StorySequenceSystem';
+import { WindSystem } from '../systems/WindSystem';
 import { UIManager } from '../ui/UIManager';
 import { AudioManager } from './AudioManager';
 import { EventBus } from './EventBus';
@@ -38,8 +40,12 @@ export class GameEngine {
   private readonly extensions: EngineExtensionRegistry;
   private readonly input: InputManager;
   private character!: CharacterController;
+  private wind!: WindSystem;
+  private shipNav!: ShipNavigationSystem;
   private story!: StorySequenceSystem;
   private cameraController!: CameraController;
+  private readonly helmInput: ShipHelmInput = { throttleDelta: 0, steerDelta: 0 };
+  private helmOverride: ShipHelmInput | null = null;
   private graphics!: GraphicsPipeline;
   private interactions!: InteractionSystem;
   private ui!: UIManager;
@@ -155,6 +161,8 @@ export class GameEngine {
     }
 
     this.character = new CharacterController(heroModel, this.world.ship, this.bus);
+    this.wind = new WindSystem();
+    this.shipNav = new ShipNavigationSystem(this.world.ship, this.wind, this.bus);
 
     this.story = new StorySequenceSystem(
       this.bus,
@@ -164,7 +172,12 @@ export class GameEngine {
         const p = this.character.getLocalPosition();
         return [Number(p.x.toFixed(3)), Number(p.y.toFixed(3)), Number(p.z.toFixed(3))];
       },
-      ([x, y, z]) => this.character.setLocalPosition(x, y, z)
+      ([x, y, z]) => this.character.setLocalPosition(x, y, z),
+      {
+        exportShipState: () => this.shipNav.exportState(),
+        restoreShipState: (saved) => this.shipNav.restoreState(saved),
+        resetShipState: () => this.shipNav.resetToAnchorage(),
+      }
     );
 
     const aspect = Math.max(0.1, window.innerWidth / Math.max(1, window.innerHeight));
@@ -189,6 +202,7 @@ export class GameEngine {
       this.world.ship,
       this.journal,
       this.story,
+      this.shipNav,
       this.cameraController,
       this.bus
     );
@@ -201,11 +215,15 @@ export class GameEngine {
       onToggleCameraMode: () => this.toggleCameraMode(),
       onResetPlayer: () => this.resetPlayerAndView(),
       onResetProgress: () => {
+        this.shipNav.resetToAnchorage();
         this.character.resetPosition();
+        this.cameraController.setSailingHelmMode(false);
         this.cameraController.resetView();
         this.story.resetProgress();
       },
       onExitSpyglass: () => this.cameraController.setSpyglassActive(false),
+      onOpenAtlasChart: () => this.story.openAtlasZero(),
+      onExitHelmMode: () => this.shipNav.exitHelmMode(),
     });
 
     this.input.setShortcuts({
@@ -216,6 +234,12 @@ export class GameEngine {
         }
         this.ui.toggleJournal();
       },
+      onToggleAtlas: () => {
+        if (this.cameraController.isSpyglassActive()) {
+          this.cameraController.setSpyglassActive(false);
+        }
+        this.ui.toggleAtlas();
+      },
       onToggleCameraMode: () => this.toggleCameraMode(),
       onToggleHeroCloseup: () => this.toggleHeroCloseup(),
       onToggleControls: () => {
@@ -223,6 +247,13 @@ export class GameEngine {
         this.settings.update('showControls', !current);
       },
       onUserGesture: () => this.audio.unlock(),
+    });
+
+    this.bus.on('helm:modeChanged', ({ active }) => {
+      this.cameraController.setSailingHelmMode(active);
+      if (active) {
+        this.interactions.clearFocus();
+      }
     });
 
     this.bus.on('settings:changed', ({ settings, changedKey }) => {
@@ -274,8 +305,21 @@ export class GameEngine {
       getInteractables: () => this.interactions.getRegisteredIds(),
       triggerInteractable: (id: string) => this.interactions.triggerById(id),
       getStoryState: () => this.story.getSnapshot(),
+      getVoyageState: () => this.shipNav.getSnapshot(),
+      enterHelm: () => this.shipNav.enterHelmMode(),
+      exitHelm: () => this.shipNav.exitHelmMode(),
+      setHelmControls: (throttleDelta: number, steerDelta: number) => {
+        this.helmOverride = { throttleDelta, steerDelta };
+      },
+      clearHelmControls: () => {
+        this.helmOverride = null;
+      },
+      openAtlas: () => this.story.openAtlasZero(),
       resetStory: () => {
+        this.helmOverride = null;
+        this.shipNav.resetToAnchorage();
         this.character.resetPosition();
+        this.cameraController.setSailingHelmMode(false);
         this.cameraController.resetView();
         this.story.resetProgress();
       },
@@ -319,43 +363,112 @@ export class GameEngine {
 
       const mode = this.cameraController.getMode();
       const isSpyglass = this.cameraController.isSpyglassActive();
+      const isAtHelm = this.shipNav.isHelmActive();
 
-      if (isSpyglass) {
+      if (isAtHelm) {
         if (this.input.consumeInteractPressed()) {
-          this.cameraController.setSpyglassActive(false);
+          this.shipNav.exitHelmMode();
         }
-        this.character.setGazeTarget(null);
-        this.character.update(this.idleInput, this.cameraController.getYaw(), this.elapsedSimTime, dt);
-      } else {
         const moveInput = this.input.readMovement();
-        // In hero_closeup portrait mode, orient WASD naturally if the player walks to admire gait
-        this.character.update(moveInput, this.cameraController.getYaw(), this.elapsedSimTime, dt);
-
-        this.character.getWorldPosition(this.tmpPlayerWorld);
-        this.interactions.update(this.tmpPlayerWorld, this.cameraController.camera);
-
-        // Drive realistic protagonist gaze: gently look at camera in Portrait mode or focused interactable
-        if (mode === 'hero_closeup') {
-          this.character.setGazeTarget(this.cameraController.camera.position);
+        if (this.helmOverride) {
+          this.helmInput.throttleDelta = this.helmOverride.throttleDelta;
+          this.helmInput.steerDelta = this.helmOverride.steerDelta;
         } else {
-          const focused = this.interactions.getActiveTarget();
-          if (focused) {
-            focused.getWorldPosition(this.tmpGazeTarget);
-            this.character.setGazeTarget(this.tmpGazeTarget);
+          this.helmInput.throttleDelta = moveInput.forward;
+          this.helmInput.steerDelta = moveInput.right;
+        }
+        const navSnap = this.shipNav.update(
+          this.helmInput,
+          this.elapsedSimTime,
+          dt,
+          this.world.isShipMotionEnabled()
+        );
+        this.character.updateAtHelm(navSnap.rudderAngle, this.elapsedSimTime, dt);
+        this.world.setOceanShipTelemetry(
+          navSnap.x,
+          navSnap.z,
+          navSnap.headingRad,
+          Math.min(1.2, Math.abs(navSnap.speedMps) / 8.5),
+          navSnap.turnRateRad,
+          navSnap.wind.windScale,
+          navSnap.harborProximity
+        );
+        this.audio.updateMaritimeAtmosphere(
+          Math.min(1, Math.abs(navSnap.speedMps) / 8.5),
+          navSnap.wind.windScale,
+          navSnap.sailTrim,
+          Math.min(1, Math.abs(navSnap.turnRateRad) / 0.35),
+          navSnap.harborProximity
+        );
+        this.world.update(this.elapsedSimTime, dt, this.cameraController.camera.position);
+        this.extensions.updateNpcs(this.elapsedSimTime, dt);
+        this.cameraController.update(dt);
+        this.ui.updateCompass(navSnap.compassDeg, navSnap);
+        this.ui.updateMaritimeHud(navSnap);
+      } else {
+        this.helmInput.throttleDelta = 0;
+        this.helmInput.steerDelta = 0;
+        const navSnap = this.shipNav.update(
+          this.helmInput,
+          this.elapsedSimTime,
+          dt,
+          this.world.isShipMotionEnabled()
+        );
+        this.world.setOceanShipTelemetry(
+          navSnap.x,
+          navSnap.z,
+          navSnap.headingRad,
+          Math.min(1.2, Math.abs(navSnap.speedMps) / 8.5),
+          navSnap.turnRateRad,
+          navSnap.wind.windScale,
+          navSnap.harborProximity
+        );
+        this.audio.updateMaritimeAtmosphere(
+          Math.min(1, Math.abs(navSnap.speedMps) / 8.5),
+          navSnap.wind.windScale,
+          navSnap.sailTrim,
+          Math.min(1, Math.abs(navSnap.turnRateRad) / 0.35),
+          navSnap.harborProximity
+        );
+
+        if (isSpyglass) {
+          if (this.input.consumeInteractPressed()) {
+            this.cameraController.setSpyglassActive(false);
+          }
+          this.character.setGazeTarget(null);
+          this.character.update(this.idleInput, this.cameraController.getYaw(), this.elapsedSimTime, dt);
+        } else {
+          const moveInput = this.input.readMovement();
+          // In hero_closeup portrait mode, orient WASD naturally if the player walks to admire gait
+          this.character.update(moveInput, this.cameraController.getYaw(), this.elapsedSimTime, dt);
+
+          this.character.getWorldPosition(this.tmpPlayerWorld);
+          this.interactions.update(this.tmpPlayerWorld, this.cameraController.camera);
+
+          // Drive realistic protagonist gaze: gently look at camera in Portrait mode or focused interactable
+          if (mode === 'hero_closeup') {
+            this.character.setGazeTarget(this.cameraController.camera.position);
           } else {
-            this.character.setGazeTarget(null);
+            const focused = this.interactions.getActiveTarget();
+            if (focused) {
+              focused.getWorldPosition(this.tmpGazeTarget);
+              this.character.setGazeTarget(this.tmpGazeTarget);
+            } else {
+              this.character.setGazeTarget(null);
+            }
+          }
+
+          if (this.input.consumeInteractPressed()) {
+            this.interactions.triggerActive();
           }
         }
 
-        if (this.input.consumeInteractPressed()) {
-          this.interactions.triggerActive();
-        }
+        this.world.update(this.elapsedSimTime, dt, this.cameraController.camera.position);
+        this.extensions.updateNpcs(this.elapsedSimTime, dt);
+        this.cameraController.update(dt);
+        this.ui.updateCompass(this.cameraController.getCompassDegrees(), navSnap);
+        this.ui.updateMaritimeHud(navSnap);
       }
-
-      this.world.update(this.elapsedSimTime, dt, this.cameraController.camera.position);
-      this.extensions.updateNpcs(this.elapsedSimTime, dt);
-      this.cameraController.update(dt);
-      this.ui.updateCompass(this.cameraController.getCompassDegrees());
     }
 
     this.graphics.render();
@@ -463,6 +576,7 @@ export class GameEngine {
     this.input.dispose();
     this.cameraController?.dispose();
     this.character?.model.dispose();
+    this.story?.dispose();
     this.extensions.dispose();
     this.graphics?.dispose();
     this.ui?.dispose();
