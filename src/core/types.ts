@@ -3,6 +3,8 @@ import type * as THREE from 'three';
 export type QualityLevel = 'low' | 'medium' | 'high' | 'ultra';
 export type TimeOfDayPreset = 'golden_dusk' | 'misty_dawn' | 'eydor_noon';
 export type CameraMode = 'third_person' | 'first_person' | 'hero_closeup';
+export type ControlScheme = 'wow_mouse' | 'classic';
+export type LocationMode = 'ship' | 'land';
 
 export interface GraphicsQualityProfile {
   label: string;
@@ -27,6 +29,7 @@ export interface GameSettings {
   mouseSensitivity: number;
   invertY: boolean;
   cameraMode: CameraMode;
+  controlScheme: ControlScheme;
   timeOfDay: TimeOfDayPreset;
   audioVolume: number;
   shipMotion: boolean;
@@ -53,6 +56,8 @@ export interface InteractableObject {
   /** World-space (or ship-local) anchor position used for proximity & UI targeting */
   getWorldPosition(target: THREE.Vector3): THREE.Vector3;
   radius: number;
+  /** Optional availability predicate (e.g., ship-only vs land-only or post-arrival gangway) */
+  isAvailable?: () => boolean;
   /** Optional custom callback executed when the player presses E */
   onInteract: () => void;
   /** Visual highlight ring or subtle emissive cue */
@@ -103,4 +108,21 @@ export interface DeckSample {
   walkable: boolean;
   /** Zone tag for footsteps, camera hints, or events */
   zone: 'main_deck' | 'quarterdeck' | 'forecastle' | 'stairs_aft' | 'stairs_fore';
+}
+
+export interface DialogueOptionView {
+  id: string;
+  label: string;
+  visited?: boolean;
+}
+
+export interface DialogueViewState {
+  npcId: string;
+  npcName: string;
+  npcRole: string;
+  accentColor: string;
+  nodeId: string;
+  paragraphs: string[];
+  note?: string;
+  options: DialogueOptionView[];
 }

@@ -1,8 +1,10 @@
 import type {
   CameraMode,
+  DialogueViewState,
   GameSettings,
   InspectContent,
   InteractableObject,
+  LocationMode,
   PerformanceTelemetry,
   TimeOfDayPreset,
 } from './types';
@@ -20,12 +22,30 @@ export interface GameEventMap {
   'world:resetPlayer': Record<string, never>;
   'toast:show': { title: string; message: string; kind?: 'info' | 'discovery' | 'warning' };
   'telemetry:updated': PerformanceTelemetry;
-  'audio:sfx': { effect: 'bell' | 'parchment' | 'click' | 'footstep' | 'spyglass' | 'creak' };
+  'audio:sfx': {
+    effect:
+      | 'bell'
+      | 'parchment'
+      | 'click'
+      | 'footstep'
+      | 'stone_step'
+      | 'spyglass'
+      | 'creak'
+      | 'gangway'
+      | 'dialogue';
+  };
   'story:letterOpen': { alreadyRead: boolean };
-  'story:atlasOpen': { iliarRevealed: boolean; ownerRecordRevealed: boolean; letterRead: boolean };
+  'story:atlasOpen': {
+    iliarRevealed: boolean;
+    ownerRecordRevealed: boolean;
+    letterRead: boolean;
+    calderaRegistryRevealed: boolean;
+  };
   'story:banner': { kicker: string; text: string; durationMs?: number; kind?: 'prologue' | 'finale' };
   'story:updated': { stage: string };
   'helm:modeChanged': { active: boolean };
+  'location:changed': { mode: LocationMode; zoneLabel: string };
+  'dialogue:updated': { state: DialogueViewState | null };
   'voyage:waypointReached': { waypointId: string; title: string; index: number };
   'voyage:arrived': { portId: string; portName: string };
   'voyage:stateChanged': { reason: 'checkpoint' | 'helm_exit' | 'waypoint' | 'arrived' | 'reset' };

@@ -1,9 +1,12 @@
 import type { EventBus } from './EventBus';
+import type { LocationMode } from './types';
 
 /**
  * Pure Web Audio API procedural soundscape:
- * ocean swells, coastal wind, wooden deck footsteps, parchment rustle, and brass ship bell.
- * Zero external audio files required — works 100% offline and on itch.io.
+ * ocean swells, coastal wind, spatialized Port Caldera harbor ambience (seagulls, lapping pier water,
+ * wind between stone walls, timber creaks, cargo loading, distant voices, hammer/bell),
+ * wooden/stone footsteps, parchment rustle, and brass ship bell.
+ * Zero external audio files required — works 100% offline.
  */
 export class AudioManager {
   private ctx: AudioContext | null = null;
@@ -19,19 +22,23 @@ export class AudioManager {
   private creakTimeoutId: number | null = null;
   private splashTimeoutId: number | null = null;
   private harborBellTimeoutId: number | null = null;
+  private gullTimeoutId: number | null = null;
+  private portLifeTimeoutId: number | null = null;
 
-  // Dynamic maritime audio filter & gain handles
+  // Dynamic maritime & port audio filter/gain handles
   private oceanFilter: BiquadFilterNode | null = null;
   private oceanLevel: GainNode | null = null;
   private windFilter: BiquadFilterNode | null = null;
   private windLevel: GainNode | null = null;
   private hullRushFilter: BiquadFilterNode | null = null;
   private hullRushLevel: GainNode | null = null;
+  private portMurmurLevel: GainNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
   private maritimeSpeedNorm = 0;
   private maritimeWindScale = 1.0;
   private maritimeTurnStress = 0;
   private maritimeHarborProx = 0;
+  private locationMode: LocationMode = 'ship';
 
   constructor(bus: EventBus, initialVolume: number) {
     this.volume = initialVolume;
@@ -46,8 +53,20 @@ export class AudioManager {
       }),
       bus.on('audio:sfx', ({ effect }) => {
         this.playEffect(effect);
+      }),
+      bus.on('location:changed', ({ mode }) => {
+        this.setLocationMode(mode);
       })
     );
+  }
+
+  public setLocationMode(mode: LocationMode): void {
+    this.locationMode = mode;
+    if (!this.ctx || !this.initialized) return;
+    const now = this.ctx.currentTime;
+    if (this.portMurmurLevel) {
+      this.portMurmurLevel.gain.setTargetAtTime(mode === 'land' ? 0.14 : 0.001, now, 0.7);
+    }
   }
 
   /** Call inside a user pointer/key gesture to unlock browser AudioContext safely */
@@ -77,8 +96,11 @@ export class AudioManager {
       this.scheduleOrganicCreak();
       this.scheduleOrganicSplash();
       this.scheduleHarborAmbience();
+      this.scheduleSeagulls();
+      this.schedulePortLifeEvents();
       this.initialized = true;
       this.applyGain();
+      this.setLocationMode(this.locationMode);
     } catch {
       // Browser blocked or unavailable audio hardware
     }
@@ -180,20 +202,36 @@ export class AudioManager {
     hullFilter.connect(hullLevel);
     hullLevel.connect(destination);
 
+    // Layer 4: Subtle Port Caldera waterfront murmur & wind between stone buildings (fades in on land)
+    const murmurSource = ctx.createBufferSource();
+    murmurSource.buffer = noiseBuffer;
+    murmurSource.loop = true;
+    const murmurFilter = ctx.createBiquadFilter();
+    murmurFilter.type = 'bandpass';
+    murmurFilter.frequency.value = 410;
+    murmurFilter.Q.value = 1.6;
+    const murmurLevel = ctx.createGain();
+    murmurLevel.gain.value = 0.001;
+    murmurSource.connect(murmurFilter);
+    murmurFilter.connect(murmurLevel);
+    murmurLevel.connect(destination);
+
     this.oceanFilter = oceanFilter;
     this.oceanLevel = oceanLevel;
     this.windFilter = windFilter;
     this.windLevel = windLevel;
     this.hullRushFilter = hullFilter;
     this.hullRushLevel = hullLevel;
+    this.portMurmurLevel = murmurLevel;
 
     oceanSource.start();
     waveLfo.start();
     windSource.start();
     windLfo.start();
     hullSource.start();
+    murmurSource.start();
 
-    this.stoppableSources.push(oceanSource, waveLfo, windSource, windLfo, hullSource);
+    this.stoppableSources.push(oceanSource, waveLfo, windSource, windLfo, hullSource, murmurSource);
     this.activeNodes.push(
       oceanSource,
       oceanFilter,
@@ -207,7 +245,10 @@ export class AudioManager {
       windLevel,
       hullSource,
       hullFilter,
-      hullLevel
+      hullLevel,
+      murmurSource,
+      murmurFilter,
+      murmurLevel
     );
   }
 
@@ -228,7 +269,7 @@ export class AudioManager {
 
     if (!this.ctx || !this.initialized) return;
     const now = this.ctx.currentTime;
-    const calmHarbor = 1 - this.maritimeHarborProx * 0.42;
+    const calmHarbor = this.locationMode === 'land' ? 0.36 : 1 - this.maritimeHarborProx * 0.42;
 
     if (this.oceanLevel && this.oceanFilter) {
       const targetOceanGain = (0.48 + this.maritimeWindScale * 0.14) * calmHarbor;
@@ -238,15 +279,15 @@ export class AudioManager {
     }
 
     if (this.windLevel && this.windFilter) {
-      const sailLoad = 0.45 + Math.max(0, Math.min(1, sailTrim)) * 0.85;
-      const targetWindGain = (0.1 + this.maritimeWindScale * 0.15 * sailLoad) * calmHarbor;
-      const targetWindFreq = 520 + this.maritimeWindScale * 260 + sailTrim * 180;
+      const sailLoad = this.locationMode === 'land' ? 0.62 : 0.45 + Math.max(0, Math.min(1, sailTrim)) * 0.85;
+      const targetWindGain = (0.1 + this.maritimeWindScale * 0.15 * sailLoad) * (this.locationMode === 'land' ? 0.58 : calmHarbor);
+      const targetWindFreq = this.locationMode === 'land' ? 460 + this.maritimeWindScale * 160 : 520 + this.maritimeWindScale * 260 + sailTrim * 180;
       this.windLevel.gain.setTargetAtTime(targetWindGain, now, 0.3);
       this.windFilter.frequency.setTargetAtTime(targetWindFreq, now, 0.3);
     }
 
     if (this.hullRushLevel && this.hullRushFilter) {
-      const targetRushGain = 0.001 + Math.pow(this.maritimeSpeedNorm, 1.2) * 0.42;
+      const targetRushGain = this.locationMode === 'land' ? 0.001 : 0.001 + Math.pow(this.maritimeSpeedNorm, 1.2) * 0.42;
       const targetRushFreq = 420 + this.maritimeSpeedNorm * 680;
       this.hullRushLevel.gain.setTargetAtTime(targetRushGain, now, 0.25);
       this.hullRushFilter.frequency.setTargetAtTime(targetRushFreq, now, 0.25);
@@ -337,7 +378,175 @@ export class AudioManager {
     }
   }
 
-  public playEffect(effect: 'bell' | 'parchment' | 'click' | 'footstep' | 'spyglass' | 'creak'): void {
+  private scheduleSeagulls(): void {
+    if (this.disposed) return;
+    const delayMs = 5400 + Math.random() * 6800;
+    this.gullTimeoutId = window.setTimeout(() => {
+      if (
+        !this.disposed &&
+        !this.paused &&
+        !document.hidden &&
+        this.volume > 0.04 &&
+        (this.locationMode === 'land' || this.maritimeHarborProx > 0.35)
+      ) {
+        this.playSpatialSeagull((Math.random() - 0.5) * 1.4);
+      }
+      this.scheduleSeagulls();
+    }, delayMs);
+  }
+
+  private schedulePortLifeEvents(): void {
+    if (this.disposed) return;
+    const delayMs = 4200 + Math.random() * 5200;
+    this.portLifeTimeoutId = window.setTimeout(() => {
+      if (
+        !this.disposed &&
+        !this.paused &&
+        !document.hidden &&
+        this.volume > 0.04 &&
+        this.locationMode === 'land'
+      ) {
+        const roll = Math.random();
+        if (roll < 0.38) {
+          this.playPierWaterLap(-0.55 + Math.random() * 0.4);
+        } else if (roll < 0.68) {
+          this.playCargoLoadingThud(0.25 + Math.random() * 0.55);
+        } else if (roll < 0.86) {
+          this.playDistantHammerChime(0.45 + Math.random() * 0.35);
+        } else {
+          this.playDistantVoiceMurmur((Math.random() - 0.5) * 1.1);
+        }
+      }
+      this.schedulePortLifeEvents();
+    }, delayMs);
+  }
+
+  private connectSpatial(node: AudioNode, pan: number, dest: AudioNode): void {
+    if (this.ctx && typeof this.ctx.createStereoPanner === 'function') {
+      const panner = this.ctx.createStereoPanner();
+      panner.pan.value = Math.max(-1, Math.min(1, pan));
+      node.connect(panner);
+      panner.connect(dest);
+    } else {
+      node.connect(dest);
+    }
+  }
+
+  private playSpatialSeagull(pan: number): void {
+    if (!this.ctx || !this.ambientGain) return;
+    const now = this.ctx.currentTime;
+    const calls = Math.random() > 0.45 ? 2 : 1;
+    for (let c = 0; c < calls; c++) {
+      const t0 = now + c * 0.36;
+      const osc = this.ctx.createOscillator();
+      const filter = this.ctx.createBiquadFilter();
+      const g = this.ctx.createGain();
+      osc.type = 'triangle';
+      const peakF = 1650 + Math.random() * 380;
+      osc.frequency.setValueAtTime(peakF * 0.82, t0);
+      osc.frequency.exponentialRampToValueAtTime(peakF, t0 + 0.08);
+      osc.frequency.exponentialRampToValueAtTime(peakF * 0.58, t0 + 0.28);
+      filter.type = 'bandpass';
+      filter.frequency.value = peakF * 0.85;
+      filter.Q.value = 3.2;
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.exponentialRampToValueAtTime(0.022, t0 + 0.05);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.3);
+      osc.connect(filter);
+      filter.connect(g);
+      this.connectSpatial(g, pan, this.ambientGain);
+      osc.start(t0);
+      osc.stop(t0 + 0.32);
+    }
+  }
+
+  private playPierWaterLap(pan: number): void {
+    if (!this.ctx || !this.ambientGain || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(480, now);
+    filter.frequency.exponentialRampToValueAtTime(210, now + 0.55);
+    filter.Q.value = 1.4;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.exponentialRampToValueAtTime(0.045, now + 0.14);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.62);
+    src.connect(filter);
+    filter.connect(g);
+    this.connectSpatial(g, pan, this.ambientGain);
+    src.start(now, Math.random() * 2.5, 0.68);
+  }
+
+  private playCargoLoadingThud(pan: number): void {
+    if (!this.ctx || !this.ambientGain) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(118 + Math.random() * 22, now);
+    osc.frequency.exponentialRampToValueAtTime(44, now + 0.14);
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.exponentialRampToValueAtTime(0.036, now + 0.015);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.18);
+    osc.connect(g);
+    this.connectSpatial(g, pan, this.ambientGain);
+    osc.start(now);
+    osc.stop(now + 0.2);
+  }
+
+  private playDistantHammerChime(pan: number): void {
+    if (!this.ctx || !this.ambientGain) return;
+    const now = this.ctx.currentTime;
+    for (let strike = 0; strike < 2; strike++) {
+      const t0 = now + strike * 0.42;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(860 + Math.random() * 60, t0);
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.exponentialRampToValueAtTime(0.018, t0 + 0.006);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.65);
+      osc.connect(g);
+      this.connectSpatial(g, pan, this.ambientGain);
+      osc.start(t0);
+      osc.stop(t0 + 0.68);
+    }
+  }
+
+  private playDistantVoiceMurmur(pan: number): void {
+    if (!this.ctx || !this.ambientGain || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(320 + Math.random() * 140, now);
+    filter.Q.value = 3.6;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.exponentialRampToValueAtTime(0.028, now + 0.22);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.95);
+    src.connect(filter);
+    filter.connect(g);
+    this.connectSpatial(g, pan, this.ambientGain);
+    src.start(now, Math.random() * 2.0, 1.0);
+  }
+
+  public playEffect(
+    effect:
+      | 'bell'
+      | 'parchment'
+      | 'click'
+      | 'footstep'
+      | 'stone_step'
+      | 'spyglass'
+      | 'creak'
+      | 'gangway'
+      | 'dialogue'
+  ): void {
     if (!this.ctx || !this.masterGain || this.volume <= 0.01) return;
     if (this.ctx.state === 'suspended') {
       void this.ctx.resume().catch(() => undefined);
@@ -392,19 +601,50 @@ export class AudioManager {
       return;
     }
 
-    if (effect === 'footstep') {
+    if (effect === 'footstep' || effect === 'stone_step') {
       const osc = this.ctx.createOscillator();
       const g = this.ctx.createGain();
-      osc.type = 'triangle';
-      const baseFreq = 92 + Math.random() * 28;
+      osc.type = effect === 'stone_step' ? 'sine' : 'triangle';
+      const baseFreq = effect === 'stone_step' ? 168 + Math.random() * 36 : 92 + Math.random() * 28;
       osc.frequency.setValueAtTime(baseFreq, now);
-      osc.frequency.exponentialRampToValueAtTime(42, now + 0.065);
-      g.gain.setValueAtTime(0.08, now);
-      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.075);
+      osc.frequency.exponentialRampToValueAtTime(effect === 'stone_step' ? 76 : 42, now + 0.055);
+      g.gain.setValueAtTime(effect === 'stone_step' ? 0.065 : 0.08, now);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.068);
       osc.connect(g);
       g.connect(this.masterGain);
       osc.start(now);
-      osc.stop(now + 0.08);
+      osc.stop(now + 0.075);
+      return;
+    }
+
+    if (effect === 'gangway') {
+      // Warm hollow wooden plank thump when stepping onto the disembarkation gangway
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(112, now);
+      osc.frequency.exponentialRampToValueAtTime(52, now + 0.16);
+      g.gain.setValueAtTime(0.11, now);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.18);
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(now);
+      osc.stop(now + 0.2);
+      return;
+    }
+
+    if (effect === 'dialogue') {
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(440, now);
+      osc.frequency.exponentialRampToValueAtTime(528, now + 0.09);
+      g.gain.setValueAtTime(0.045, now);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.14);
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(now);
+      osc.stop(now + 0.15);
       return;
     }
 
@@ -451,6 +691,14 @@ export class AudioManager {
     if (this.harborBellTimeoutId !== null) {
       window.clearTimeout(this.harborBellTimeoutId);
       this.harborBellTimeoutId = null;
+    }
+    if (this.gullTimeoutId !== null) {
+      window.clearTimeout(this.gullTimeoutId);
+      this.gullTimeoutId = null;
+    }
+    if (this.portLifeTimeoutId !== null) {
+      window.clearTimeout(this.portLifeTimeoutId);
+      this.portLifeTimeoutId = null;
     }
     for (const unsub of this.unsubs) unsub();
     this.unsubs.length = 0;

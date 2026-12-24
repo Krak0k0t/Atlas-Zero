@@ -537,9 +537,10 @@ body,
 
 .look-hint {
   position: absolute;
-  left: 50%;
+  right: 22px;
   bottom: 22px;
-  transform: translateX(-50%);
+  left: auto;
+  transform: none;
   padding: 7px 16px;
   background: rgba(10, 15, 22, 0.7);
   border: 1px solid var(--gold-hairline);
@@ -1909,3 +1910,209 @@ body,
     padding-bottom: 8px;
   }
 }
+
+/* --- FULLSCREEN TOGGLE BUTTONS (ALL WINDOWS & OVERLAYS) --- */
+.modal-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.modal-fullscreen-btn {
+  width: 34px;
+  height: 34px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  border: 1px solid rgba(201, 161, 90, 0.38);
+  background: rgba(16, 20, 26, 0.72);
+  color: var(--gold-bright);
+  cursor: pointer;
+  transition: background 0.18s ease, border-color 0.18s ease, transform 0.15s ease;
+}
+
+.modal-fullscreen-btn:hover,
+.modal-fullscreen-btn.is-fullscreen {
+  background: rgba(201, 161, 90, 0.22);
+  border-color: var(--gold-bright);
+  transform: translateY(-1px);
+}
+
+.hud-btn-fullscreen {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.hud-btn-fullscreen.is-fullscreen {
+  border-color: var(--gold-bright);
+  background: rgba(201, 161, 90, 0.22);
+  color: #fff3d6;
+}
+
+.btn-fullscreen-row {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.overlay-fullscreen-btn {
+  position: fixed;
+  top: 18px;
+  right: 20px;
+  z-index: 20;
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.letter-top-controls {
+  position: absolute;
+  top: 14px;
+  right: 16px;
+  z-index: 5;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.fs-icon {
+  display: block;
+  flex-shrink: 0;
+}
+
+/* --- TASK 6: HISTORIC RPG NPC DIALOGUE WINDOW --- */
+.dialogue-backdrop {
+  align-items: flex-end;
+  padding-bottom: clamp(18px, 4vh, 42px);
+}
+
+.dialogue-modal {
+  width: min(740px, calc(100vw - 28px));
+  max-height: min(78vh, 620px);
+}
+
+.dialogue-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.dialogue-speaker-wrap {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.dialogue-emblem {
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  border: 1.5px solid var(--gold-bright);
+  background: radial-gradient(circle at 30% 30%, rgba(201, 161, 90, 0.22), rgba(14, 18, 24, 0.92));
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--font-display);
+  font-size: 0.92rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  flex-shrink: 0;
+}
+
+.dialogue-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.dialogue-paragraphs {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: 0.96rem;
+  line-height: 1.58;
+  color: #f0e6d2;
+}
+
+.dialogue-paragraphs p {
+  margin: 0;
+}
+
+.dialogue-note {
+  padding: 7px 11px;
+  border-left: 3px solid var(--gold-bright);
+  background: rgba(201, 161, 90, 0.11);
+  border-radius: 3px;
+  font-size: 0.82rem;
+  font-style: italic;
+  color: #ebd6ab;
+}
+
+.dialogue-options {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.dialogue-option-btn {
+  width: 100%;
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  text-align: left;
+  padding: 10px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(201, 161, 90, 0.36);
+  background: rgba(20, 26, 35, 0.82);
+  color: #f4ead6;
+  font-size: 0.92rem;
+  line-height: 1.38;
+  cursor: pointer;
+  transition: background 0.16s ease, border-color 0.16s ease, transform 0.14s ease;
+}
+
+.dialogue-option-btn:hover {
+  background: rgba(201, 161, 90, 0.2);
+  border-color: var(--gold-bright);
+  transform: translateX(3px);
+}
+
+.dialogue-option-btn.visited {
+  color: #b7ad9b;
+  border-color: rgba(201, 161, 90, 0.2);
+}
+
+.dialogue-opt-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 22px;
+  border-radius: 3px;
+  border: 1px solid rgba(201, 161, 90, 0.45);
+  background: rgba(201, 161, 90, 0.14);
+  font-family: var(--font-display);
+  font-size: 0.76rem;
+  color: var(--gold-bright);
+  flex-shrink: 0;
+}
+
+.dialogue-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.dialogue-key-hint {
+  font-size: 0.75rem;
+  color: var(--text-secondary);
+}
+

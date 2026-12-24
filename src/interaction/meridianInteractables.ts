@@ -18,8 +18,15 @@ export function registerMeridianInteractables(
   story: StorySequenceSystem,
   shipNav: ShipNavigationSystem,
   cameraController: CameraController,
-  bus: EventBus
+  bus: EventBus,
+  isOnShip: () => boolean = () => true
 ): void {
+  const registerOnShip = (item: Parameters<InteractionSystem['register']>[0]) => {
+    interactions.register({
+      ...item,
+      isAvailable: () => isOnShip() && (item.isAvailable ? item.isAvailable() : true),
+    });
+  };
   const openInspect = (
     content: InspectContent,
     sfx: 'parchment' | 'bell' | 'click' | 'creak' = 'parchment'
@@ -38,7 +45,7 @@ export function registerMeridianInteractables(
   };
 
   // 1. ATLAS ZERO on the central Cartographer's Navigation Table -> opens dedicated interactive Atlas UI (Scene 4)
-  interactions.register({
+  registerOnShip({
     id: 'atlas',
     label: 'Атлас Нуля',
     actionVerb: 'Открыть Атлас',
@@ -56,7 +63,7 @@ export function registerMeridianInteractables(
   });
 
   // 2. Captain Adrian Vale's Sealed Chest & Letter -> opens dedicated parchment Letter UI (Scene 3)
-  interactions.register({
+  registerOnShip({
     id: 'captain_chest',
     label: 'Письмо капитана Вейла',
     actionVerb: 'Прочесть письмо',
@@ -74,7 +81,7 @@ export function registerMeridianInteractables(
   });
 
   // 3. Brass Expedition Spyglass on the Forecastle
-  interactions.register({
+  registerOnShip({
     id: 'spyglass',
     label: 'Подзорная труба на баке',
     actionVerb: 'Смотреть вдаль',
@@ -105,7 +112,7 @@ export function registerMeridianInteractables(
   });
 
   // 4. Meridian's Working Helm & Brass Compass on the Quarterdeck (enters real ship control mode!)
-  interactions.register({
+  registerOnShip({
     id: 'helm',
     label: 'Штурвал и компас «Меридиана»',
     actionVerb: 'Встать за штурвал',
@@ -126,7 +133,7 @@ export function registerMeridianInteractables(
   });
 
   // 5. Bronze Ship's Bell & Watch Log near the Mainmast
-  interactions.register({
+  registerOnShip({
     id: 'ship_bell',
     label: 'Судовой колокол и вахтенный журнал',
     actionVerb: 'Ударить и прочесть',
@@ -160,7 +167,7 @@ export function registerMeridianInteractables(
   });
 
   // 6. Navigation Instruments Stand (Sextant, Meridian Globe & Sandglass)
-  interactions.register({
+  registerOnShip({
     id: 'nav_instruments',
     label: 'Навигационные приборы',
     actionVerb: 'Осмотреть приборы',
@@ -193,7 +200,7 @@ export function registerMeridianInteractables(
   });
 
   // 7. Expedition Supply Crates & Wax-Sealed Cargo on Starboard Deck
-  interactions.register({
+  registerOnShip({
     id: 'supply_crates',
     label: 'Экспедиционные ящики',
     actionVerb: 'Проверить груз',
@@ -225,7 +232,7 @@ export function registerMeridianInteractables(
   });
 
   // 8. Forecastle Anchor Capstan & Forged Chain
-  interactions.register({
+  registerOnShip({
     id: 'anchor_capstan',
     label: 'Якорный брашпиль и цепь',
     actionVerb: 'Проверить якорь',

@@ -1,5 +1,6 @@
 import type { JournalSystem } from '../systems/JournalSystem';
 import type { StorySequenceSystem } from '../systems/StorySequenceSystem';
+import { createFullscreenButton } from './fullscreenControl';
 
 type JournalTab = 'objectives' | 'entries' | 'codex';
 
@@ -45,13 +46,16 @@ export class JournalModal {
         <div class="modal-subtitle">Судно «Меридиан» · Записи о Переписывании и берегах Эйдора</div>
       </div>
     `;
+    const headerActions = document.createElement('div');
+    headerActions.className = 'modal-header-actions';
     const closeBtn = document.createElement('button');
     closeBtn.className = 'modal-close-btn';
     closeBtn.type = 'button';
     closeBtn.title = 'Закрыть (Esc)';
     closeBtn.textContent = '×';
     closeBtn.addEventListener('click', () => this.onClose());
-    header.appendChild(closeBtn);
+    headerActions.append(createFullscreenButton('modal'), closeBtn);
+    header.appendChild(headerActions);
 
     // Tabs
     const tabsBar = document.createElement('div');

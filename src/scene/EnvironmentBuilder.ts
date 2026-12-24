@@ -706,10 +706,10 @@ export class EnvironmentBuilder {
       this.root.add(mesh);
     };
 
-    // Main Eastern City Cliff Massif (Caldera / Ancient Eydor headland)
-    buildCliffIsland(76, -198 + COAST_OFFSET_Z, 92, 74, 46, 33, 1.2);
-    // Lower harbor terrace jutting toward the bay
-    buildCliffIsland(34, -158 + COAST_OFFSET_Z, 36, 30, 17, 11, 4.7);
+    // Main Eastern City Cliff Massif (Caldera / Ancient Eydor headland — rises cleanly behind the waterfront warehouses!)
+    buildCliffIsland(78, -220 + COAST_OFFSET_Z, 92, 62, 46, 33, 1.2);
+    // Lower harbor cliff terrace rising behind Port Archive & Harbor Square (south skirt clear of z > -296)
+    buildCliffIsland(30, -182 + COAST_OFFSET_Z, 34, 24, 17, 11, 4.7);
     // Far Eastern coastal continuation ridge
     buildCliffIsland(215, -245 + COAST_OFFSET_Z, 115, 88, 64, 0, 8.3);
 
@@ -770,9 +770,9 @@ export class EnvironmentBuilder {
     const placements: Array<[number, number, number, number]> = [];
     // Clusters along eastern cliff rims & western headland
     const clusters: Array<{ cx: number; cz: number; y: number; r: number; count: number }> = [
-      { cx: 50, cz: -175 + COAST_OFFSET_Z, y: 24, r: 22, count: 48 },
-      { cx: 95, cz: -205 + COAST_OFFSET_Z, y: 31, r: 28, count: 55 },
-      { cx: 28, cz: -158 + COAST_OFFSET_Z, y: 11, r: 16, count: 28 },
+      { cx: 50, cz: -186 + COAST_OFFSET_Z, y: 24, r: 22, count: 48 },
+      { cx: 95, cz: -212 + COAST_OFFSET_Z, y: 31, r: 28, count: 55 },
+      { cx: 28, cz: -178 + COAST_OFFSET_Z, y: 12, r: 14, count: 24 },
       { cx: -86, cz: -156 + COAST_OFFSET_Z, y: 22, r: 24, count: 52 },
       { cx: -125, cz: -182 + COAST_OFFSET_Z, y: 29, r: 30, count: 48 },
       { cx: -58, cz: -129 + COAST_OFFSET_Z, y: 15.5, r: 10, count: 16 },
@@ -892,12 +892,12 @@ export class EnvironmentBuilder {
 
     // --- 2. ICONIC COASTAL WATCHTOWERS & BELL TOWERS ---
     const towerSpecs: Array<{ x: number; y: number; z: number; h: number; r: number; roof: 'gold' | 'verdigris' }> = [
-      { x: 35, y: 12, z: -152, h: 25, r: 3.8, roof: 'verdigris' },
-      { x: 51, y: 23, z: -171, h: 28, r: 4.1, roof: 'gold' },
-      { x: 86, y: 30, z: -178, h: 27, r: 4.0, roof: 'verdigris' },
-      { x: 108, y: 24, z: -165, h: 22, r: 3.5, roof: 'gold' },
-      { x: 28, y: 6, z: -142, h: 17, r: 3.2, roof: 'verdigris' },
-      { x: 88, y: 33, z: -214, h: 31, r: 4.4, roof: 'gold' },
+      { x: 35, y: 13, z: -168, h: 25, r: 3.8, roof: 'verdigris' },
+      { x: 51, y: 23, z: -178, h: 28, r: 4.1, roof: 'gold' },
+      { x: 86, y: 30, z: -184, h: 27, r: 4.0, roof: 'verdigris' },
+      { x: 108, y: 24, z: -172, h: 22, r: 3.5, roof: 'gold' },
+      { x: 20, y: 12, z: -166, h: 20, r: 3.2, roof: 'verdigris' },
+      { x: 88, y: 33, z: -216, h: 31, r: 4.4, roof: 'gold' },
     ];
 
     for (const t of towerSpecs) {
@@ -920,11 +920,11 @@ export class EnvironmentBuilder {
       cityGroup.add(tower);
     }
 
-    // --- 3. ANCIENT SEA AQUEDUCT / COLONNADED VIADUCT spanning the cove ---
+    // --- 3. ANCIENT SEA AQUEDUCT / COLONNADED VIADUCT spanning the western cove (clear of Fisherman's Corner & Archive) ---
     const viaductGroup = new THREE.Group();
-    const pierCount = 7;
-    const startX = -12;
-    const endX = 36;
+    const pierCount = 5;
+    const startX = -20;
+    const endX = 11;
     const viaductZ = -146;
     const topY = 14.2;
 
@@ -998,11 +998,12 @@ export class EnvironmentBuilder {
     quay.rotation.y = 0.24;
     cityGroup.add(quay);
 
+    // Upper city cliff terrace beacons (kept cleanly off the walkable Harbor Square & Main Quay!)
     const beaconCoords: Array<[number, number, number]> = [
-      [29, 5.2, -134],
-      [34, 5.4, -136],
-      [51, 5.6, -141],
-      [66, 6.0, -145],
+      [24, 15.5, -168],
+      [42, 18.5, -172],
+      [64, 22.0, -178],
+      [84, 25.0, -182],
       [-37, 6.2, -118],
     ];
     for (const [bx, by, bz] of beaconCoords) {
@@ -1035,20 +1036,20 @@ export class EnvironmentBuilder {
 
       let bx: number, bz: number, by: number;
       if (tier === 0) {
-        // Lower harbor terrace
-        bx = 20 + u * 65;
-        bz = -142 - v * 28;
-        by = 5 + v * 9;
+        // Lower cliff terrace behind the walkable port warehouses
+        bx = 18 + u * 68;
+        bz = -164 - v * 20;
+        by = 10 + v * 7;
       } else if (tier === 1) {
         // Mid cliffside residential/guild terrace
         bx = 34 + u * 78;
-        bz = -164 - v * 32;
-        by = 15 + v * 12;
+        bz = -176 - v * 28;
+        by = 17 + v * 11;
       } else {
         // Upper acropolis terrace flanking the Grand Citadel
         bx = 44 + u * 76;
-        bz = -188 - v * 38;
-        by = 26 + v * 8;
+        bz = -196 - v * 34;
+        by = 27 + v * 8;
       }
 
       // Avoid clipping inside the Grand Citadel plinth
@@ -1463,13 +1464,11 @@ export class EnvironmentBuilder {
     buildHarborCrane(45.5, 3.4, -275.5, -0.3);
     buildHarborCrane(61.5, 3.4, -280.0, 0.1);
 
-    // 4. Five Historic Stone-and-Timber Harbor Warehouses with Arched Doors & Terracotta Roofs
+    // 4. Historic Stone-and-Timber Eastern Harbor Warehouses (WH4 & WH1 are replaced by enterable Port Archive & Loading Bay in PortCalderaDistrict)
     const warehouseSpecs: Array<[number, number, number, number, number, number, number]> = [
-      [38.0, 3.8, -281.5, 11.5, 8.2, 9.5, 0.24],
-      [50.5, 3.8, -284.5, 12.5, 9.0, 10.2, 0.24],
-      [64.0, 4.0, -287.8, 13.0, 8.6, 9.8, 0.26],
-      [30.0, 4.0, -279.2, 8.2, 7.4, 8.0, 0.24],
-      [76.0, 4.8, -291.0, 11.0, 8.4, 9.2, 0.3],
+      [52.8, 3.8, -288.6, 12.5, 9.0, 10.2, 0.24],
+      [66.2, 4.0, -292.0, 13.0, 8.6, 9.8, 0.26],
+      [78.2, 4.8, -295.2, 11.0, 8.4, 9.2, 0.3],
     ];
     for (const [wx, wy, wz, w, h, d, ry] of warehouseSpecs) {
       const wh = new THREE.Group();

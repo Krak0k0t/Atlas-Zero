@@ -2,6 +2,7 @@ import {
   CALDERA_SEA_ROUTE,
   type ShipNavigationSnapshot,
 } from '../systems/ShipNavigationSystem';
+import { createFullscreenButton } from './fullscreenControl';
 
 export interface AtlasModalCallbacks {
   onIliarRevealed: () => void;
@@ -14,6 +15,7 @@ export interface AtlasOpenPayload {
   iliarRevealed: boolean;
   ownerRecordRevealed: boolean;
   letterRead: boolean;
+  calderaRegistryRevealed?: boolean;
 }
 
 /**
@@ -28,6 +30,7 @@ export class AtlasModal {
   private readonly inspectBtn: HTMLButtonElement;
   private readonly ledgerEl: HTMLDivElement;
   private readonly iliarContourGroup: SVGGElement;
+  private readonly calderaAnomalyGroup: SVGGElement;
   private readonly statusTagEl: HTMLSpanElement;
   private readonly shipMarkerGroup: SVGGElement;
   private readonly routeSummaryEl: HTMLDivElement;
@@ -37,6 +40,7 @@ export class AtlasModal {
   private openState = false;
   private iliarRevealed = false;
   private ownerRevealed = false;
+  private calderaRegistryRevealed = false;
   private revealTimerId: number | null = null;
 
   constructor(container: HTMLElement, callbacks: AtlasModalCallbacks) {
@@ -77,7 +81,7 @@ export class AtlasModal {
 
     const headerRight = document.createElement('div');
     headerRight.className = 'atlas-header-right';
-    headerRight.append(this.statusTagEl, closeBtn);
+    headerRight.append(this.statusTagEl, createFullscreenButton('modal'), closeBtn);
     header.appendChild(headerRight);
 
     // Two-page open folio body
@@ -134,6 +138,10 @@ export class AtlasModal {
           <path d="M 18 185 C 54 167, 88 139, 124 132" fill="none" stroke="rgba(92,61,30,0.4)" stroke-width="1" stroke-dasharray="3 3" />
           <!-- Known landmarks & live Task 5 sea route from Anchorage to Port Caldera -->
           <circle cx="158" cy="134" r="4" fill="#5c3d1e" />
+          <g id="atlas-caldera-anomaly" class="atlas-iliar-contour" filter="url(#inkGlow)">
+            <circle cx="168" cy="135" r="14" fill="rgba(166,54,38,0.18)" stroke="#a63626" stroke-width="1.6" stroke-dasharray="3 2" />
+            <text x="168" y="114" text-anchor="middle" fill="#8b2618" font-size="8.5" font-weight="bold" font-family="Georgia, serif">Архив · №418-М (-14 лет)</text>
+          </g>
           <text x="166" y="130" fill="#3e2610" font-size="11" font-weight="bold" font-family="Georgia, serif">Порт Кальдера</text>
           <circle cx="102" cy="158" r="3" fill="#6b4825" />
           <text x="48" y="175" fill="#4c3117" font-size="9.5" font-family="Georgia, serif">Западный маяк</text>
@@ -177,6 +185,7 @@ export class AtlasModal {
 
     this.iliarPinBtn = mapPage.querySelector('#atlas-iliar-pin') as HTMLButtonElement;
     this.iliarContourGroup = mapPage.querySelector('#atlas-iliar-contour') as unknown as SVGGElement;
+    this.calderaAnomalyGroup = mapPage.querySelector('#atlas-caldera-anomaly') as unknown as SVGGElement;
     this.shipMarkerGroup = mapPage.querySelector('#atlas-ship-marker') as unknown as SVGGElement;
     for (const wp of CALDERA_SEA_ROUTE) {
       const node = mapPage.querySelector(`#atlas-wp-${wp.id}`) as SVGCircleElement | null;
@@ -246,6 +255,7 @@ export class AtlasModal {
     this.openState = true;
     this.iliarRevealed = state.iliarRevealed;
     this.ownerRevealed = state.ownerRecordRevealed;
+    this.calderaRegistryRevealed = Boolean(state.calderaRegistryRevealed);
     this.backdrop.classList.remove('hidden');
     this.renderLedger();
   }
@@ -323,6 +333,7 @@ export class AtlasModal {
 
   private renderLedger(): void {
     this.iliarContourGroup.classList.toggle('revealed', this.iliarRevealed);
+    this.calderaAnomalyGroup.classList.toggle('revealed', this.calderaRegistryRevealed);
     this.iliarPinBtn.classList.toggle('discovered', this.iliarRevealed);
 
     if (!this.iliarRevealed) {
@@ -356,7 +367,18 @@ export class AtlasModal {
       return;
     }
 
-    this.statusTagEl.textContent = 'Запись владельца открыта';
+    const calderaBlock = this.calderaRegistryRevealed
+      ? `
+      <div class="atlas-owner-reveal" id="atlas-caldera-registry-reveal">
+        <div class="atlas-note-kicker">Портовый архив Кальдеры · Запись №418-М</div>
+        <p class="atlas-owner-line">«Бриг „Меридиан“ отмечен вошедшим в Кальдеру из Илиара за 14 лет до своей официальной постройки.»</p>
+        <p class="atlas-owner-hint">Атлас связал портовую запись с координатами верхней Старой Обсерватории Кальдеры.</p>
+      </div>`
+      : '';
+
+    this.statusTagEl.textContent = this.calderaRegistryRevealed
+      ? 'Шов Переписывания · Кальдера'
+      : 'Запись владельца открыта';
     this.inspectBtn.classList.add('hidden');
     this.ledgerEl.innerHTML = `
       <div class="atlas-registry-warn">
@@ -371,6 +393,7 @@ export class AtlasModal {
         <p class="atlas-owner-line">«В архиве обнаружена запись, относящаяся к владельцу Атласа».</p>
         <p class="atlas-owner-hint">Новое поручение занесено в журнал: подготовьте «Меридиан» к выходу в море, чтобы проверить эти координаты.</p>
       </div>
+      ${calderaBlock}
     `;
   }
 

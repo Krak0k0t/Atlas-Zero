@@ -6,17 +6,19 @@ import { QUALITY_PROFILES } from '../settings/SettingsManager';
 import { EnvironmentBuilder } from './EnvironmentBuilder';
 import { LightingSystem } from './LightingSystem';
 import { MeridianShip } from './MeridianShip';
+import { PortCalderaDistrict } from './PortCalderaDistrict';
 import { buildProceduralTextures, type ProceduralTexturePack } from './ProceduralTextures';
 
 /**
  * Top-level 3D world scene orchestrator for ATLAS ZERO.
- * Owns lighting, Eydor environment, Meridian ship, clean GPU disposal,
- * and hooks for future regions, dynamic weather, and Eydor's Rewriting states.
+ * Owns lighting, Eydor environment, Meridian ship, playable Port Caldera district,
+ * clean GPU disposal, and hooks for future regions, dynamic weather, and Rewriting states.
  */
 export class WorldScene {
   public readonly scene: THREE.Scene;
   public readonly lighting: LightingSystem;
   public readonly environment: EnvironmentBuilder;
+  public readonly portDistrict: PortCalderaDistrict;
   public readonly ship: MeridianShip;
   public readonly textures: ProceduralTexturePack;
 
@@ -43,6 +45,9 @@ export class WorldScene {
 
     this.environment = new EnvironmentBuilder(resources, this.textures, palette);
     this.scene.add(this.environment.root);
+
+    this.portDistrict = new PortCalderaDistrict(resources, this.textures);
+    this.scene.add(this.portDistrict.root);
 
     this.ship = new MeridianShip(resources, this.textures);
     this.ship.setLanternIntensity(palette.lanternIntensity);
@@ -119,6 +124,7 @@ export class WorldScene {
     this.unsubs.length = 0;
 
     this.ship.dispose(this.resources);
+    this.portDistrict.dispose(this.resources);
     this.environment.dispose(this.resources);
     this.lighting.dispose();
     this.scene.clear();

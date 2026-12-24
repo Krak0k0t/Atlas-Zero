@@ -5,6 +5,8 @@ import type { JournalSystem } from '../systems/JournalSystem';
 import type { ShipNavigationSnapshot } from '../systems/ShipNavigationSystem';
 import type { StorySequenceSystem } from '../systems/StorySequenceSystem';
 import { AtlasModal } from './AtlasModal';
+import { DialogueModal } from './DialogueModal';
+import { createFullscreenButton } from './fullscreenControl';
 import { JournalModal } from './JournalModal';
 import { LetterModal } from './LetterModal';
 import { PauseModal } from './PauseModal';
@@ -19,6 +21,8 @@ export interface UICallbacks {
   onExitSpyglass: () => void;
   onOpenAtlasChart: () => void;
   onExitHelmMode: () => void;
+  onSelectDialogueOption: (optionId: string) => void;
+  onCloseDialogue: () => void;
 }
 
 export class UIManager {
@@ -29,6 +33,7 @@ export class UIManager {
   private readonly settings: SettingsManager;
   private readonly callbacks: UICallbacks;
 
+  private readonly brandLocationEl: HTMLDivElement;
   private readonly compassCardinalEl: HTMLSpanElement;
   private readonly compassDegEl: HTMLDivElement;
   private readonly reticleEl: HTMLDivElement;
@@ -36,6 +41,7 @@ export class UIManager {
   private readonly promptVerbEl: HTMLSpanElement;
   private readonly promptLabelEl: HTMLSpanElement;
   private readonly controlsPanelEl: HTMLElement;
+  private readonly controlsGridEl: HTMLDivElement;
   private readonly lookHintEl: HTMLDivElement;
   private readonly telemetryEl: HTMLDivElement;
   private readonly objectiveTextEl: HTMLDivElement;
@@ -72,6 +78,7 @@ export class UIManager {
   private readonly pauseModal: PauseModal;
   private readonly letterModal: LetterModal;
   private readonly atlasModal: AtlasModal;
+  private readonly dialogueModal: DialogueModal;
 
   private inspectOpen = false;
   private spyglassActive = false;
@@ -110,8 +117,9 @@ export class UIManager {
     brand.className = 'brand-crest';
     brand.innerHTML = `
       <div class="brand-name">ATLAS ZERO</div>
-      <div class="brand-location">Эйдор · Палуба «Меридиана»</div>
+      <div class="brand-location" id="hud-brand-location">Эйдор · Палуба «Меридиана»</div>
     `;
+    this.brandLocationEl = brand.querySelector('#hud-brand-location') as HTMLDivElement;
 
     const compass = document.createElement('div');
     compass.className = 'compass-bar';
@@ -156,7 +164,9 @@ export class UIManager {
     pauseBtn.innerHTML = `<span>Пауза</span><span class="hud-btn-key">Esc</span>`;
     pauseBtn.addEventListener('click', () => this.openPause());
 
-    actions.append(atlasBtn, journalBtn, settingsBtn, pauseBtn);
+    const fullscreenHudBtn = createFullscreenButton('hud');
+
+    actions.append(atlasBtn, journalBtn, settingsBtn, pauseBtn, fullscreenHudBtn);
     hudTop.append(brand, compass, actions);
     this.root.appendChild(hudTop);
 
@@ -226,15 +236,9 @@ export class UIManager {
         <span>Управление</span>
         <span>H — скрыть</span>
       </div>
-      <div class="controls-grid">
-        <div class="control-row"><span class="control-kbd">WASD</span><span>Ходьба</span></div>
-        <div class="control-row"><span class="control-kbd">Мышь</span><span>Обзор / Зум</span></div>
-        <div class="control-row"><span class="control-kbd">Shift</span><span>Ускорение</span></div>
-        <div class="control-row"><span class="control-kbd">Space</span><span>Прыжок</span></div>
-        <div class="control-row"><span class="control-kbd">E</span><span>Взаимодействие</span></div>
-        <div class="control-row"><span class="control-kbd">V / C</span><span>Камера / Лицо ГГ</span></div>
-      </div>
+      <div class="controls-grid" id="hud-controls-grid"></div>
     `;
+    this.controlsGridEl = this.controlsPanelEl.querySelector('#hud-controls-grid') as HTMLDivElement;
     this.root.appendChild(this.controlsPanelEl);
 
     // --- MOUSE LOOK HINT PILL ---
@@ -341,12 +345,15 @@ export class UIManager {
     this.inspectSubEl = document.createElement('div');
     this.inspectSubEl.className = 'modal-subtitle';
     inspectTitleWrap.append(this.inspectTitleEl, this.inspectSubEl);
+    const inspectHeaderActions = document.createElement('div');
+    inspectHeaderActions.className = 'modal-header-actions';
     const inspectClose = document.createElement('button');
     inspectClose.type = 'button';
     inspectClose.className = 'modal-close-btn';
     inspectClose.textContent = '×';
     inspectClose.addEventListener('click', () => this.closeAllModals());
-    inspectHeader.append(inspectTitleWrap, inspectClose);
+    inspectHeaderActions.append(createFullscreenButton('modal'), inspectClose);
+    inspectHeader.append(inspectTitleWrap, inspectHeaderActions);
 
     this.inspectBodyEl = document.createElement('div');
     this.inspectBodyEl.className = 'modal-body';
@@ -383,6 +390,10 @@ export class UIManager {
       onOpenJournal: () => this.openJournal('objectives'),
       onClose: () => this.closeAllModals(),
     });
+    this.dialogueModal = new DialogueModal(this.root, {
+      onSelectOption: (optionId) => this.callbacks.onSelectDialogueOption(optionId),
+      onClose: () => this.callbacks.onCloseDialogue(),
+    });
     this.pauseModal = new PauseModal(this.root, {
       onResume: () => this.closeAllModals(),
       onSaveGame: () => this.callbacks.onSaveGame(),
@@ -414,6 +425,7 @@ export class UIManager {
       this.pauseModal.isOpen() ||
       this.letterModal.isOpen() ||
       this.atlasModal.isOpen() ||
+      this.dialogueModal.isOpen() ||
       this.inspectOpen
     );
   }
@@ -621,11 +633,15 @@ export class UIManager {
     if (this.letterModal.isOpen()) {
       this.story.markCaptainLetterRead();
     }
+    if (this.dialogueModal.isOpen()) {
+      this.callbacks.onCloseDialogue();
+    }
     this.journalModal.close();
     this.settingsModal.close();
     this.pauseModal.close();
     this.letterModal.close();
     this.atlasModal.close();
+    this.dialogueModal.render(null);
     this.inspectOpen = false;
     this.inspectBackdropEl.classList.add('hidden');
   }
@@ -649,6 +665,21 @@ export class UIManager {
         this.closeAllInternal();
         this.atlasModal.open(payload);
         this.notifyOverlayState();
+      }),
+      this.bus.on('dialogue:updated', ({ state }) => {
+        if (state) {
+          if (!this.dialogueModal.isOpen()) {
+            this.closeAllInternal();
+          }
+          this.dialogueModal.render(state);
+        } else {
+          this.dialogueModal.render(null);
+        }
+        this.notifyOverlayState();
+      }),
+      this.bus.on('location:changed', ({ zoneLabel }) => {
+        this.brandLocationEl.textContent = `Эйдор · ${zoneLabel}`;
+        this.pauseModal.setLocationSubtitle(zoneLabel);
       }),
       this.bus.on('story:banner', ({ kicker, text, durationMs, kind }) => {
         this.showStoryBanner(kicker, text, durationMs ?? 7000, kind ?? 'prologue');
@@ -716,6 +747,30 @@ export class UIManager {
     const hideControlsForHelm = this.helmActive || this.maritimeHudVisible;
     this.controlsPanelEl.classList.toggle('hidden', !s.showControls || hideControlsForHelm);
     this.telemetryEl.classList.toggle('hidden', !s.showPerformance);
+
+    if (s.controlScheme === 'wow_mouse') {
+      this.controlsGridEl.innerHTML = `
+        <div class="control-row"><span class="control-kbd">WASD</span><span>Ход / Поворот</span></div>
+        <div class="control-row"><span class="control-kbd">ЛКМ</span><span>Свободный обзор</span></div>
+        <div class="control-row"><span class="control-kbd">ПКМ</span><span>Обзор + Поворот</span></div>
+        <div class="control-row"><span class="control-kbd">ЛКМ+ПКМ</span><span>Автобег вперёд</span></div>
+        <div class="control-row"><span class="control-kbd">Shift / Space</span><span>Бег / Прыжок</span></div>
+        <div class="control-row"><span class="control-kbd">E · V / C</span><span>Действие · Камера</span></div>
+      `;
+      this.lookHintEl.textContent =
+        'ЛКМ — обзор · ПКМ — поворот · ЛКМ+ПКМ — автобег · Колесо — зум';
+    } else {
+      this.controlsGridEl.innerHTML = `
+        <div class="control-row"><span class="control-kbd">WASD</span><span>Ходьба</span></div>
+        <div class="control-row"><span class="control-kbd">Мышь</span><span>Обзор / Зум</span></div>
+        <div class="control-row"><span class="control-kbd">Shift</span><span>Ускорение</span></div>
+        <div class="control-row"><span class="control-kbd">Space</span><span>Прыжок</span></div>
+        <div class="control-row"><span class="control-kbd">E</span><span>Взаимодействие</span></div>
+        <div class="control-row"><span class="control-kbd">V / C</span><span>Камера / Лицо ГГ</span></div>
+      `;
+      this.lookHintEl.textContent =
+        'Нажмите на экран для свободного обзора мышью (или зажмите ЛКМ и двигайте мышь)';
+    }
   }
 
   private updateLookHintVisibility(): void {

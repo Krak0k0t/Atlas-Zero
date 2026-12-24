@@ -1,6 +1,7 @@
 import type { EventBus } from '../core/EventBus';
 import type {
   CameraMode,
+  ControlScheme,
   GameSettings,
   GraphicsQualityProfile,
   QualityLevel,
@@ -82,6 +83,7 @@ export const DEFAULT_SETTINGS: GameSettings = {
   mouseSensitivity: 1.0,
   invertY: false,
   cameraMode: 'third_person',
+  controlScheme: 'wow_mouse',
   timeOfDay: 'golden_dusk',
   audioVolume: 0.45,
   shipMotion: true,
@@ -91,6 +93,7 @@ export const DEFAULT_SETTINGS: GameSettings = {
 
 const VALID_QUALITIES: readonly QualityLevel[] = ['low', 'medium', 'high', 'ultra'];
 const VALID_CAMERA_MODES: readonly CameraMode[] = ['third_person', 'first_person', 'hero_closeup'];
+const VALID_CONTROL_SCHEMES: readonly ControlScheme[] = ['wow_mouse', 'classic'];
 const VALID_TIMES: readonly TimeOfDayPreset[] = ['golden_dusk', 'misty_dawn', 'eydor_noon'];
 
 export class SettingsManager {
@@ -152,6 +155,9 @@ export class SettingsManager {
         cameraMode: VALID_CAMERA_MODES.includes(parsed.cameraMode as CameraMode)
           ? (parsed.cameraMode as CameraMode)
           : DEFAULT_SETTINGS.cameraMode,
+        controlScheme: VALID_CONTROL_SCHEMES.includes(parsed.controlScheme as ControlScheme)
+          ? (parsed.controlScheme as ControlScheme)
+          : DEFAULT_SETTINGS.controlScheme,
         timeOfDay: VALID_TIMES.includes(parsed.timeOfDay as TimeOfDayPreset)
           ? (parsed.timeOfDay as TimeOfDayPreset)
           : DEFAULT_SETTINGS.timeOfDay,

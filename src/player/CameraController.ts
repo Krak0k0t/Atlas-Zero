@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { EventBus } from '../core/EventBus';
 import type { CameraMode, GameSettings } from '../core/types';
 import type { MeridianShip } from '../scene/MeridianShip';
+import type { PortCalderaDistrict } from '../scene/PortCalderaDistrict';
 import type { CharacterController } from './CharacterController';
 
 const MIN_PITCH = -0.58;
@@ -15,6 +16,7 @@ export class CameraController {
   public readonly camera: THREE.PerspectiveCamera;
   private readonly character: CharacterController;
   private readonly ship: MeridianShip;
+  private readonly district: PortCalderaDistrict;
   private readonly bus: EventBus;
 
   private mode: CameraMode;
@@ -69,11 +71,13 @@ export class CameraController {
     aspect: number,
     character: CharacterController,
     ship: MeridianShip,
+    district: PortCalderaDistrict,
     bus: EventBus,
     settings: GameSettings
   ) {
     this.character = character;
     this.ship = ship;
+    this.district = district;
     this.bus = bus;
 
     this.mode = settings.cameraMode;
@@ -112,6 +116,26 @@ export class CameraController {
 
   public getYaw(): number {
     return this.currentYaw;
+  }
+
+  public getTargetYaw(): number {
+    return this.targetYaw;
+  }
+
+  public getCameraAngles(): { yaw: number; pitch: number; distance: number } {
+    return {
+      yaw: this.currentYaw,
+      pitch: this.currentPitch,
+      distance: this.currentDistance,
+    };
+  }
+
+  public alignBehindCharacter(distance?: number): void {
+    this.targetYaw = this.character.getWorldHeading();
+    this.targetPitch = 0.17;
+    if (distance !== undefined) {
+      this.targetDistance = THREE.MathUtils.clamp(distance, MIN_DISTANCE, MAX_DISTANCE);
+    }
   }
 
   /** Compass heading in degrees (0 = North/-Z, 90 = East/+X, 180 = South/+Z, 270 = West/-X) */
@@ -340,8 +364,8 @@ export class CameraController {
         this.tmpFaceWorld.z
       );
 
-      // Character faces heading (-sin(h), -cos(h)) in ship-local frame -> add ship world rotation.y!
-      const frontAngle = this.ship.root.rotation.y + this.character.getHeading() + this.portraitYawOffset;
+      // Works cleanly on both ship deck and Port Caldera land!
+      const frontAngle = this.character.getWorldHeading() + this.portraitYawOffset;
       const horiz = Math.cos(this.portraitPitch) * this.portraitCurrentDist;
       const vert = Math.sin(this.portraitPitch) * this.portraitCurrentDist;
 
@@ -433,7 +457,11 @@ export class CameraController {
   }
 
   private resolveCameraOcclusion(pivot: THREE.Vector3, desiredPos: THREE.Vector3): void {
-    if (this.ship.cameraColliders.length === 0) return;
+    const colliders =
+      this.character.getLocationMode() === 'land'
+        ? this.district.cameraColliders
+        : this.ship.cameraColliders;
+    if (colliders.length === 0) return;
     this.rayDir.copy(desiredPos).sub(pivot);
     const maxDist = this.rayDir.length();
     if (maxDist < 0.05) return;
@@ -442,7 +470,7 @@ export class CameraController {
     this.raycaster.set(pivot, this.rayDir);
     this.raycaster.near = 0.2;
     this.raycaster.far = maxDist;
-    const hits = this.raycaster.intersectObjects(this.ship.cameraColliders, false);
+    const hits = this.raycaster.intersectObjects(colliders, false);
     const nearest = hits[0];
     if (nearest && nearest.distance < maxDist) {
       const safeDist = Math.max(0.85, nearest.distance - 0.35);
@@ -451,12 +479,23 @@ export class CameraController {
   }
 
   /**
-   * Prevents the camera from ever sinking below the ocean surface or clipping under
-   * the Meridian's planked deck / quarterdeck / forecastle surfaces.
+   * Prevents the camera from ever sinking below the ocean surface, the Meridian's planked decks,
+   * or Port Caldera's stone quay / pier / stair surfaces.
    */
   private enforceSurfaceClearance(worldPos: THREE.Vector3): void {
     if (worldPos.y < 1.15) {
       worldPos.y = 1.15;
+    }
+
+    if (this.character.getLocationMode() === 'land') {
+      const land = this.district.sampleGround(worldPos.x, worldPos.z, worldPos.y + 4.0, 0.45);
+      if (land) {
+        const minLandY = land.height + 0.42;
+        if (worldPos.y < minLandY) {
+          worldPos.y = minLandY;
+        }
+      }
+      return;
     }
 
     this.shipLocalProbe.copy(worldPos);

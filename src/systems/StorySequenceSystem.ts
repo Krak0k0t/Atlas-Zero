@@ -1,4 +1,5 @@
 import type { EventBus } from '../core/EventBus';
+import type { LocationMode } from '../core/types';
 import type { EngineExtensionRegistry } from './EngineExtensionRegistry';
 import type { JournalSystem } from './JournalSystem';
 import {
@@ -37,6 +38,8 @@ export interface StorySnapshot {
   stage: StoryStageId;
   introShown: boolean;
   finaleShown: boolean;
+  hasDisembarked: boolean;
+  calderaRegistryRevealed: boolean;
   readDocuments: string[];
   atlasIliarRevealed: boolean;
   atlasOwnerRecordRevealed: boolean;
@@ -53,6 +56,12 @@ export interface VoyagePersistenceHooks {
   exportShipState: () => SerializedVoyageShipState;
   restoreShipState: (state: Partial<SerializedVoyageShipState> | undefined) => void;
   resetShipState: () => void;
+  getLocationMode: () => LocationMode;
+  getPlayerHeading: () => number;
+  restoreLandPosition: (pos: [number, number, number], heading?: number) => void;
+  exportDialogueState: () => { flags: string[]; visitedOptions: string[] };
+  restoreDialogueState: (flags: string[], visitedOptions: string[]) => void;
+  resetDialogueState: () => void;
 }
 
 const AUTOSAVE_SLOT_ID = 'autosave';
@@ -160,6 +169,35 @@ export class StorySequenceSystem {
       ],
     },
     {
+      id: 'quest_foreign_entry',
+      title: 'Чужая запись',
+      summary:
+        'Смотритель причала Лоренц Келл упомянул загадочную запись в четвёртом томе старого портового реестра: «Меридиан» значится прибывшим в Кальдеру задолго до своей постройки. Проверьте Портовый архив на площади.',
+      category: 'main',
+      steps: [
+        {
+          id: 'step_disembark_caldera',
+          label: 'Сойти по трапу с «Меридиана» на Главный причал Кальдеры',
+          targetObjectId: 'gangway_to_land',
+        },
+        {
+          id: 'step_meet_clerk',
+          label: 'Поговорить со смотрителем причала Лоренцем Келлом о реестре',
+          targetObjectId: 'npc_harbor_clerk',
+        },
+        {
+          id: 'step_read_old_registry',
+          label: 'Найти Портовый архив и изучить «Старый портовый реестр (Том IV)»',
+          targetObjectId: 'old_port_registry',
+        },
+        {
+          id: 'step_report_clerk_registry',
+          label: 'Вернуться к Лоренцу Келлу и сверить найденную запись',
+          targetObjectId: 'npc_harbor_clerk',
+        },
+      ],
+    },
+    {
       id: 'quest_atlas_mystery',
       title: 'Разобраться, почему Атлас знает ваше имя',
       summary:
@@ -168,7 +206,7 @@ export class StorySequenceSystem {
       steps: [
         {
           id: 'step_mystery_coordinates',
-          label: 'Сверить новые координаты Атласа после выхода в море (продолжение истории)',
+          label: 'Сверить новые координаты Атласа и подняться к Старой Обсерватории Кальдеры',
         },
       ],
     },
@@ -177,6 +215,8 @@ export class StorySequenceSystem {
   private stage: StoryStageId = 'explore_ship';
   private introShown = false;
   private finaleShown = false;
+  private hasDisembarked = false;
+  private calderaRegistryRevealed = false;
   private atlasIliarRevealed = false;
   private atlasOwnerRecordRevealed = false;
 
@@ -311,7 +351,112 @@ export class StorySequenceSystem {
       iliarRevealed: this.atlasIliarRevealed,
       ownerRecordRevealed: this.atlasOwnerRecordRevealed,
       letterRead: this.readDocuments.has('letter_adrian_vale'),
+      calderaRegistryRevealed: this.calderaRegistryRevealed,
     });
+  }
+
+  /**
+   * Task 6: Called when the player crosses the gangway from the berthed Meridian onto Port Caldera.
+   */
+  public markDisembarked(): boolean {
+    const firstTime = !this.hasDisembarked;
+    this.hasDisembarked = true;
+    this.completedStepIds.add('step_disembark_caldera');
+    if (!this.completedQuestIds.has('quest_foreign_entry')) {
+      this.activeQuestIds.add('quest_foreign_entry');
+    }
+
+    if (firstTime) {
+      this.journal.unlockDiscovery('entry_caldera_disembark');
+      this.bus.emit('story:banner', {
+        kicker: 'Первая высадка · Порт Кальдера',
+        text: 'После нескольких дней в море земля под ногами кажется непривычно неподвижной.',
+        durationMs: 6200,
+        kind: 'prologue',
+      });
+      this.bus.emit('toast:show', {
+        title: 'Вы сошли на берег Кальдеры',
+        message: 'Поговорите со смотрителем Главного причала Лоренцем Келлом',
+        kind: 'discovery',
+      });
+    }
+
+    this.persistProgress();
+    this.emitUpdated();
+    return firstTime;
+  }
+
+  public startForeignEntryQuest(): void {
+    this.completedStepIds.add('step_disembark_caldera');
+    this.completedStepIds.add('step_meet_clerk');
+    if (!this.completedQuestIds.has('quest_foreign_entry')) {
+      const wasActive = this.activeQuestIds.has('quest_foreign_entry');
+      this.activeQuestIds.add('quest_foreign_entry');
+      this.bus.emit('toast:show', {
+        title: wasActive ? 'Задание обновлено: «Чужая запись»' : 'Новое задание: «Чужая запись»',
+        message: 'Найдите Портовый архив на Портовой площади и изучите четвёртый том реестра',
+        kind: 'discovery',
+      });
+    }
+    this.persistProgress();
+    this.emitUpdated();
+  }
+
+  public markOldPortRegistryRead(): boolean {
+    const firstTime = !this.calderaRegistryRevealed;
+    this.calderaRegistryRevealed = true;
+    this.readDocuments.add('doc_old_port_registry');
+    this.inspectedObjects.add('old_port_registry');
+    this.completedStepIds.add('step_disembark_caldera');
+    this.completedStepIds.add('step_meet_clerk');
+    this.completedStepIds.add('step_read_old_registry');
+    if (!this.completedQuestIds.has('quest_foreign_entry')) {
+      this.activeQuestIds.add('quest_foreign_entry');
+    }
+
+    if (firstTime) {
+      this.journal.unlockDiscovery('entry_foreign_registry_record');
+      this.bus.emit('toast:show', {
+        title: 'Атлас и Журнал обновлены',
+        message: 'Обнаружена аномальная запись «Меридиана»! Вернитесь к Лоренцу Келлу на причал',
+        kind: 'discovery',
+      });
+    }
+
+    this.persistProgress();
+    this.emitUpdated();
+    return firstTime;
+  }
+
+  public completeForeignEntryQuest(): boolean {
+    if (this.completedQuestIds.has('quest_foreign_entry')) return false;
+    this.calderaRegistryRevealed = true;
+    this.completedStepIds.add('step_disembark_caldera');
+    this.completedStepIds.add('step_meet_clerk');
+    this.completedStepIds.add('step_read_old_registry');
+    this.completedStepIds.add('step_report_clerk_registry');
+    this.completedQuestIds.add('quest_foreign_entry');
+    this.activeQuestIds.delete('quest_foreign_entry');
+    this.activeQuestIds.add('quest_atlas_mystery');
+
+    this.journal.unlockDiscovery('entry_foreign_registry_record');
+    this.journal.unlockDiscovery('entry_caldera_observatory_lead');
+
+    this.bus.emit('story:banner', {
+      kicker: 'Расследование в порту завершено',
+      text: 'Чужая запись в портовом реестре подлинна. След капитана Эдриана Вейла ведёт к Старой Обсерватории на верхнем утёсе Кальдеры.',
+      durationMs: 7800,
+      kind: 'finale',
+    });
+    this.bus.emit('toast:show', {
+      title: 'Задание «Чужая запись» выполнено',
+      message: 'Журнал и Атлас обновлены новой зацепкой экспедиции',
+      kind: 'discovery',
+    });
+
+    this.persistProgress();
+    this.emitUpdated();
+    return true;
   }
 
   /**
@@ -498,6 +643,9 @@ export class StorySequenceSystem {
     this.completedStepIds.add('step_arrive_caldera');
     this.completedQuestIds.add('quest_sail_caldera');
     this.activeQuestIds.delete('quest_sail_caldera');
+    if (!this.completedQuestIds.has('quest_foreign_entry')) {
+      this.activeQuestIds.add('quest_foreign_entry');
+    }
     this.activeQuestIds.add('quest_atlas_mystery');
 
     this.journal.unlockDiscovery('entry_voyage_departed');
@@ -529,6 +677,7 @@ export class StorySequenceSystem {
       'quest_study_atlas',
       'quest_prepare_meridian',
       'quest_sail_caldera',
+      'quest_foreign_entry',
       'quest_atlas_mystery',
     ];
     for (const qid of priorityOrder) {
@@ -564,6 +713,8 @@ export class StorySequenceSystem {
       stage: this.stage,
       introShown: this.introShown,
       finaleShown: this.finaleShown,
+      hasDisembarked: this.hasDisembarked,
+      calderaRegistryRevealed: this.calderaRegistryRevealed,
       readDocuments: [...this.readDocuments],
       atlasIliarRevealed: this.atlasIliarRevealed,
       atlasOwnerRecordRevealed: this.atlasOwnerRecordRevealed,
@@ -581,6 +732,9 @@ export class StorySequenceSystem {
     const journalState = this.journal.exportState();
     const pos = this.getPlayerPos();
     const shipState = this.voyageHooks?.exportShipState();
+    const locationMode = this.voyageHooks?.getLocationMode() ?? 'ship';
+    const playerHeading = this.voyageHooks?.getPlayerHeading() ?? 0;
+    const dialogueState = this.voyageHooks?.exportDialogueState() ?? { flags: [], visitedOptions: [] };
     return this.extensions.saveSlot(AUTOSAVE_SLOT_ID, {
       activeRegionId: this.stage === 'caldera_arrived' ? 'port_caldera' : this.extensions.getActiveRegionId(),
       playerPosition: pos,
@@ -590,6 +744,10 @@ export class StorySequenceSystem {
         storyStage: this.stage,
         introShown: this.introShown,
         finaleShown: this.finaleShown,
+        hasDisembarked: this.hasDisembarked,
+        calderaRegistryRevealed: this.calderaRegistryRevealed,
+        locationMode,
+        playerHeading: Number(playerHeading.toFixed(4)),
         atlasIliarRevealed: this.atlasIliarRevealed,
         atlasOwnerRecordRevealed: this.atlasOwnerRecordRevealed,
         readDocumentsJson: JSON.stringify([...this.readDocuments]),
@@ -598,12 +756,21 @@ export class StorySequenceSystem {
         completedQuestIdsJson: JSON.stringify([...this.completedQuestIds]),
         activeQuestIdsJson: JSON.stringify([...this.activeQuestIds]),
         triggeredVoyageEventsJson: JSON.stringify([...this.triggeredVoyageEvents]),
+        dialogueFlagsJson: JSON.stringify(dialogueState.flags),
+        dialogueVisitedJson: JSON.stringify(dialogueState.visitedOptions),
         voyageShipJson: shipState ? JSON.stringify(shipState) : '',
       },
       rewriteSnapshot: {
-        versionId: this.atlasIliarRevealed ? 'iliar_detected_v1' : 'baseline_v0',
+        versionId: this.calderaRegistryRevealed
+          ? 'caldera_registry_v2'
+          : this.atlasIliarRevealed
+          ? 'iliar_detected_v1'
+          : 'baseline_v0',
         activeRegionIds: [this.stage === 'caldera_arrived' ? 'port_caldera' : this.extensions.getActiveRegionId()],
-        alteredLandmarks: this.atlasIliarRevealed ? { iliar: 'shifted' } : {},
+        alteredLandmarks: {
+          ...(this.atlasIliarRevealed ? { iliar: 'shifted' as const } : {}),
+          ...(this.calderaRegistryRevealed ? { caldera_archive: 'shifted' as const } : {}),
+        },
         evidenceScore: journalState.unlockedEntryIds.length,
       },
     });
@@ -641,6 +808,8 @@ export class StorySequenceSystem {
 
     this.introShown = Boolean(flags.introShown);
     this.finaleShown = Boolean(flags.finaleShown);
+    this.hasDisembarked = Boolean(flags.hasDisembarked);
+    this.calderaRegistryRevealed = Boolean(flags.calderaRegistryRevealed);
     this.atlasIliarRevealed = Boolean(flags.atlasIliarRevealed);
     this.atlasOwnerRecordRevealed = Boolean(flags.atlasOwnerRecordRevealed);
 
@@ -667,24 +836,14 @@ export class StorySequenceSystem {
     if (this.stage === 'voyage_to_caldera' && !this.completedQuestIds.has('quest_sail_caldera')) {
       this.activeQuestIds.add('quest_sail_caldera');
     }
+    // Seamlessly activate Task 6 "Чужая запись" when restoring a Task 5 caldera_arrived save!
+    if (this.stage === 'caldera_arrived' && !this.completedQuestIds.has('quest_foreign_entry')) {
+      this.activeQuestIds.add('quest_foreign_entry');
+    }
 
     this.journal.restoreState(saved.unlockedEntryIds ?? [], saved.completedObjectiveIds ?? []);
 
-    if (
-      Array.isArray(saved.playerPosition) &&
-      saved.playerPosition.length === 3 &&
-      saved.playerPosition.every((n) => typeof n === 'number' && Number.isFinite(n))
-    ) {
-      this.setPlayerPos(saved.playerPosition);
-    }
-
-    if (this.stage === 'caldera_arrived' || saved.activeRegionId === 'port_caldera') {
-      this.extensions.setActiveRegionId('port_caldera');
-    } else {
-      this.extensions.setActiveRegionId('meridian_anchorage');
-    }
-
-    // Restore ship coordinates, heading, sail trim, and reached waypoints seamlessly
+    // Restore ship coordinates, heading, sail trim, and reached waypoints FIRST so gangway & land align
     if (this.voyageHooks && typeof flags.voyageShipJson === 'string' && flags.voyageShipJson.length > 2) {
       try {
         const parsedShip = JSON.parse(flags.voyageShipJson) as Partial<SerializedVoyageShipState>;
@@ -694,17 +853,48 @@ export class StorySequenceSystem {
       }
     }
 
+    // Restore dialogue flags
+    this.voyageHooks?.restoreDialogueState(
+      parseList('dialogueFlagsJson'),
+      parseList('dialogueVisitedJson')
+    );
+
+    const savedLocMode: LocationMode = flags.locationMode === 'land' ? 'land' : 'ship';
+    const savedHeading = typeof flags.playerHeading === 'number' && Number.isFinite(flags.playerHeading)
+      ? flags.playerHeading
+      : undefined;
+
+    if (
+      Array.isArray(saved.playerPosition) &&
+      saved.playerPosition.length === 3 &&
+      saved.playerPosition.every((n) => typeof n === 'number' && Number.isFinite(n))
+    ) {
+      if (savedLocMode === 'land' && this.voyageHooks) {
+        this.voyageHooks.restoreLandPosition(saved.playerPosition, savedHeading);
+      } else {
+        this.setPlayerPos(saved.playerPosition);
+      }
+    }
+
+    if (this.stage === 'caldera_arrived' || saved.activeRegionId === 'port_caldera') {
+      this.extensions.setActiveRegionId('port_caldera');
+    } else {
+      this.extensions.setActiveRegionId('meridian_anchorage');
+    }
+
     return true;
   }
 
   /**
-   * Resets Act I + Sea Voyage progression & clears autosave so the player can replay cleanly.
+   * Resets Act I + Sea Voyage + Port Caldera progression & clears autosave so the player can replay cleanly.
    */
   public resetProgress(): void {
     this.extensions.clearSlot(AUTOSAVE_SLOT_ID);
     this.stage = 'explore_ship';
     this.introShown = false;
     this.finaleShown = false;
+    this.hasDisembarked = false;
+    this.calderaRegistryRevealed = false;
     this.atlasIliarRevealed = false;
     this.atlasOwnerRecordRevealed = false;
     this.readDocuments.clear();
@@ -717,6 +907,7 @@ export class StorySequenceSystem {
     this.loadedFromSave = false;
     this.extensions.setActiveRegionId('meridian_anchorage');
     this.voyageHooks?.resetShipState();
+    this.voyageHooks?.resetDialogueState();
     this.journal.resetState();
     this.startOrResume();
   }

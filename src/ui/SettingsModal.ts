@@ -1,5 +1,12 @@
-import type { CameraMode, GameSettings, QualityLevel, TimeOfDayPreset } from '../core/types';
+import type {
+  CameraMode,
+  ControlScheme,
+  GameSettings,
+  QualityLevel,
+  TimeOfDayPreset,
+} from '../core/types';
 import type { SettingsManager } from '../settings/SettingsManager';
+import { createFullscreenButton } from './fullscreenControl';
 
 export class SettingsModal {
   private readonly backdrop: HTMLDivElement;
@@ -32,12 +39,15 @@ export class SettingsModal {
         <div class="modal-subtitle">Графика, атмосфера, управление камерой и звук применяются мгновенно</div>
       </div>
     `;
+    const headerActions = document.createElement('div');
+    headerActions.className = 'modal-header-actions';
     const closeBtn = document.createElement('button');
     closeBtn.className = 'modal-close-btn';
     closeBtn.type = 'button';
     closeBtn.textContent = '×';
     closeBtn.addEventListener('click', () => this.onClose());
-    header.appendChild(closeBtn);
+    headerActions.append(createFullscreenButton('modal'), closeBtn);
+    header.appendChild(headerActions);
 
     this.bodyEl = document.createElement('div');
     this.bodyEl.className = 'modal-body';
@@ -139,6 +149,23 @@ export class SettingsModal {
         ],
         (val) => {
           this.settingsManager.update('cameraMode', val);
+          this.render();
+        }
+      )
+    );
+
+    // 3b. Control Scheme (WoW Mouse + Keyboard vs Classic Pointer Lock)
+    group.appendChild(
+      this.createSegmentedRow<ControlScheme>(
+        'Управление мышью и клавиатурой',
+        'WoW: ЛКМ — обзор, ПКМ — обзор и поворот героя, ЛКМ+ПКМ — автобег, A/D — поворот или стрейф с ПКМ',
+        s.controlScheme,
+        [
+          { value: 'wow_mouse', label: 'Мышь + клавиатура (WoW)' },
+          { value: 'classic', label: 'Классика' },
+        ],
+        (val) => {
+          this.settingsManager.update('controlScheme', val);
           this.render();
         }
       )

@@ -1,3 +1,5 @@
+import { createFullscreenButton } from './fullscreenControl';
+
 export interface LetterModalCallbacks {
   onReadAcknowledged: () => void;
   onClose: () => void;
@@ -29,12 +31,16 @@ export class LetterModal {
     frame.setAttribute('aria-modal', 'true');
     frame.setAttribute('aria-label', 'Письмо капитана Эдриана Вейла');
 
+    const topControls = document.createElement('div');
+    topControls.className = 'letter-top-controls';
+    const fsBtn = createFullscreenButton('modal');
     const closeBtn = document.createElement('button');
     closeBtn.type = 'button';
-    closeBtn.className = 'modal-close-btn letter-close';
+    closeBtn.className = 'modal-close-btn';
     closeBtn.textContent = '×';
     closeBtn.title = 'Закрыть (Esc)';
     closeBtn.addEventListener('click', () => this.handleFinish());
+    topControls.append(fsBtn, closeBtn);
 
     const parchment = document.createElement('article');
     parchment.className = 'parchment-sheet';
@@ -70,7 +76,7 @@ export class LetterModal {
     this.actionBtn.addEventListener('click', () => this.handleFinish());
 
     actions.appendChild(this.actionBtn);
-    frame.append(closeBtn, parchment, actions);
+    frame.append(topControls, parchment, actions);
     this.backdrop.appendChild(frame);
     container.appendChild(this.backdrop);
   }

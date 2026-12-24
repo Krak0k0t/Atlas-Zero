@@ -1,3 +1,5 @@
+import { createFullscreenButton } from './fullscreenControl';
+
 export interface PauseModalActions {
   onResume: () => void;
   onSaveGame: () => void;
@@ -10,6 +12,7 @@ export interface PauseModalActions {
 
 export class PauseModal {
   private readonly backdrop: HTMLDivElement;
+  private readonly subtitleEl: HTMLDivElement;
   private openState = false;
 
   constructor(container: HTMLElement, actions: PauseModalActions) {
@@ -24,12 +27,17 @@ export class PauseModal {
 
     const header = document.createElement('div');
     header.className = 'modal-header';
-    header.innerHTML = `
-      <div>
-        <div class="modal-title">ATLAS ZERO</div>
-        <div class="modal-subtitle">Пауза · Палуба экспедиционного судна «Меридиан»</div>
-      </div>
-    `;
+    const titleWrap = document.createElement('div');
+    titleWrap.innerHTML = `<div class="modal-title">ATLAS ZERO</div>`;
+    this.subtitleEl = document.createElement('div');
+    this.subtitleEl.className = 'modal-subtitle';
+    this.subtitleEl.textContent = 'Пауза · Палуба экспедиционного судна «Меридиан»';
+    titleWrap.appendChild(this.subtitleEl);
+
+    const headerActions = document.createElement('div');
+    headerActions.className = 'modal-header-actions';
+    headerActions.appendChild(createFullscreenButton('modal'));
+    header.append(titleWrap, headerActions);
 
     const body = document.createElement('div');
     body.className = 'modal-body';
@@ -50,14 +58,19 @@ export class PauseModal {
     addButton('Сохранить игру', false, actions.onSaveGame);
     addButton('Журнал экспедиции (J)', false, actions.onOpenJournal);
     addButton('Настройки графики и управления', false, actions.onOpenSettings);
+    stack.appendChild(createFullscreenButton('pause'));
     addButton('Переключить вид камеры (3-е / 1-е лицо)', false, actions.onToggleCamera);
-    addButton('Вернуться в центр палубы', false, actions.onResetPosition);
+    addButton('Вернуться в исходную точку локации', false, actions.onResetPosition);
     addButton('Начать последовательность заново (сброс сохранения)', false, actions.onResetProgress);
 
     body.appendChild(stack);
     modal.append(header, body);
     this.backdrop.appendChild(modal);
     container.appendChild(this.backdrop);
+  }
+
+  public setLocationSubtitle(zoneLabel: string): void {
+    this.subtitleEl.textContent = `Пауза · ${zoneLabel}`;
   }
 
   public isOpen(): boolean {

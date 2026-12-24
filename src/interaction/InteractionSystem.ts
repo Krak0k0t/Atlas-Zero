@@ -41,6 +41,7 @@ export class InteractionSystem {
     let bestScore = Infinity;
 
     for (const item of this.interactables) {
+      if (item.isAvailable && !item.isAvailable()) continue;
       item.getWorldPosition(this.tmpTargetPos);
       const dist = playerWorldPos.distanceTo(this.tmpTargetPos);
       if (dist > item.radius) continue;

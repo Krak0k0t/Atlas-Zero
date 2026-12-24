@@ -1,17 +1,20 @@
 import * as THREE from 'three';
 import { InteractionSystem } from '../interaction/InteractionSystem';
 import { registerMeridianInteractables } from '../interaction/meridianInteractables';
+import { registerPortCalderaInteractables } from '../interaction/portInteractables';
 import { CameraController } from '../player/CameraController';
 import { CharacterController } from '../player/CharacterController';
-import { InputManager } from '../player/InputManager';
+import { InputManager, type ExternalKeyInput } from '../player/InputManager';
 import {
   GltfHumanHero,
   ProceduralFallbackHero,
   type ICharacterModel,
 } from '../player/PlayerCharacter';
 import { GraphicsPipeline } from '../scene/GraphicsPipeline';
+import { PortNpcSystem } from '../scene/PortNpcSystem';
 import { WorldScene } from '../scene/WorldScene';
 import { QUALITY_PROFILES, SettingsManager } from '../settings/SettingsManager';
+import { DialogueSystem } from '../systems/DialogueSystem';
 import { EngineExtensionRegistry } from '../systems/EngineExtensionRegistry';
 import { JournalSystem } from '../systems/JournalSystem';
 import { ShipNavigationSystem, type ShipHelmInput } from '../systems/ShipNavigationSystem';
@@ -21,7 +24,7 @@ import { UIManager } from '../ui/UIManager';
 import { AudioManager } from './AudioManager';
 import { EventBus } from './EventBus';
 import { ResourceManager } from './ResourceManager';
-import type { CameraMode, QualityLevel } from './types';
+import type { CameraMode, ControlScheme, QualityLevel } from './types';
 
 export interface EngineStartupProgress {
   percent: number;
@@ -40,6 +43,8 @@ export class GameEngine {
   private readonly extensions: EngineExtensionRegistry;
   private readonly input: InputManager;
   private character!: CharacterController;
+  private npcSystem!: PortNpcSystem;
+  private dialogue!: DialogueSystem;
   private wind!: WindSystem;
   private shipNav!: ShipNavigationSystem;
   private story!: StorySequenceSystem;
@@ -65,7 +70,16 @@ export class GameEngine {
   private fpsAccum = 0;
   private readonly tmpPlayerWorld = new THREE.Vector3();
   private readonly tmpGazeTarget = new THREE.Vector3();
-  private readonly idleInput = { forward: 0, right: 0, sprint: false, jumpPressed: false };
+  private readonly idleInput = {
+    forward: 0,
+    right: 0,
+    sprint: false,
+    jumpPressed: false,
+    controlScheme: 'wow_mouse' as ControlScheme,
+    leftMouseDown: false,
+    rightMouseDown: false,
+    autoRunForward: false,
+  };
 
   private readonly onResizeBound: () => void;
   private readonly onVisibilityBound: () => void;
@@ -107,7 +121,7 @@ export class GameEngine {
     onProgress?.({ percent: 38, label: 'Построение судна «Меридиан» и берегов Эйдора…' });
     this.world = new WorldScene(this.renderer, this.resources, this.bus, initialSettings);
     this.extensions = new EngineExtensionRegistry(this.world);
-    this.input = new InputManager(this.canvas, this.bus);
+    this.input = new InputManager(this.canvas, this.bus, initialSettings.controlScheme);
 
     this.onResizeBound = this.handleResize.bind(this);
     this.onVisibilityBound = this.handleVisibilityChange.bind(this);
@@ -166,9 +180,29 @@ export class GameEngine {
       return;
     }
 
-    this.character = new CharacterController(heroModel, this.world.ship, this.bus);
+    this.character = new CharacterController(
+      heroModel,
+      this.world.ship,
+      this.world.scene,
+      this.world.portDistrict,
+      this.bus
+    );
+    this.npcSystem = new PortNpcSystem(this.world.portDistrict, this.extensions, this.resources);
     this.wind = new WindSystem();
     this.shipNav = new ShipNavigationSystem(this.world.ship, this.wind, this.bus);
+    this.dialogue = new DialogueSystem(
+      this.bus,
+      ({ actionId }) => {
+        if (actionId === 'start_foreign_entry_quest') {
+          this.story.startForeignEntryQuest();
+        } else if (actionId === 'complete_foreign_entry_quest') {
+          this.story.completeForeignEntryQuest();
+        }
+      },
+      () => {
+        if (this.story) this.story.persistProgress();
+      }
+    );
 
     this.story = new StorySequenceSystem(
       this.bus,
@@ -183,6 +217,13 @@ export class GameEngine {
         exportShipState: () => this.shipNav.exportState(),
         restoreShipState: (saved) => this.shipNav.restoreState(saved),
         resetShipState: () => this.shipNav.resetToAnchorage(),
+        getLocationMode: () => this.character.getLocationMode(),
+        getPlayerHeading: () => this.character.getHeading(),
+        restoreLandPosition: ([x, y, z], heading) =>
+          this.character.setLandWorldPosition(x, y, z, heading),
+        exportDialogueState: () => this.dialogue.exportState(),
+        restoreDialogueState: (flags, visited) => this.dialogue.restoreState(flags, visited),
+        resetDialogueState: () => this.dialogue.resetState(),
       }
     );
 
@@ -191,9 +232,13 @@ export class GameEngine {
       aspect,
       this.character,
       this.world.ship,
+      this.world.portDistrict,
       this.bus,
       initialSettings
     );
+    if (this.character.getLocationMode() === 'land') {
+      this.cameraController.alignBehindCharacter(3.55);
+    }
 
     this.graphics = new GraphicsPipeline(
       this.renderer,
@@ -210,7 +255,21 @@ export class GameEngine {
       this.story,
       this.shipNav,
       this.cameraController,
-      this.bus
+      this.bus,
+      () => this.character.getLocationMode() === 'ship'
+    );
+    registerPortCalderaInteractables(
+      this.interactions,
+      this.world.ship,
+      this.world.portDistrict,
+      this.npcSystem,
+      this.character,
+      this.cameraController,
+      this.shipNav,
+      this.dialogue,
+      this.story,
+      this.bus,
+      () => this.audio.setLocationMode(this.character.getLocationMode())
     );
 
     this.onProgress?.({ percent: 90, label: 'Загрузка интерфейса экспедиции…' });
@@ -223,7 +282,7 @@ export class GameEngine {
         this.bus.emit('toast:show', {
           title: ok ? 'Игра сохранена' : 'Не удалось сохранить',
           message: ok
-            ? 'Позиция «Меридиана», курс и прогресс экспедиции записаны'
+            ? 'Позиция героя, состояние «Меридиана» и прогресс экспедиции записаны'
             : 'Браузер ограничил доступ к локальному хранилищу',
           kind: ok ? 'discovery' : 'warning',
         });
@@ -231,6 +290,7 @@ export class GameEngine {
       onToggleCameraMode: () => this.toggleCameraMode(),
       onResetPlayer: () => this.resetPlayerAndView(),
       onResetProgress: () => {
+        this.dialogue.resetState();
         this.shipNav.resetToAnchorage();
         this.character.resetPosition();
         this.cameraController.setSailingHelmMode(false);
@@ -240,6 +300,21 @@ export class GameEngine {
       onExitSpyglass: () => this.cameraController.setSpyglassActive(false),
       onOpenAtlasChart: () => this.story.openAtlasZero(),
       onExitHelmMode: () => this.shipNav.exitHelmMode(),
+      onSelectDialogueOption: (optionId) => this.dialogue.chooseOption(optionId),
+      onCloseDialogue: () => {
+        this.dialogue.close();
+        this.character.setTarget(null);
+        this.npcSystem.setConversingNpc(null);
+      },
+    });
+
+    // Synchronize HUD location subtitle, audio environment, and gangway state right after save restore
+    const initNav = this.shipNav.getSnapshot();
+    this.world.portDistrict.setGangwayDeployed(initNav.arrivedAtCaldera && !initNav.dockingActive);
+    this.audio.setLocationMode(this.character.getLocationMode());
+    this.bus.emit('location:changed', {
+      mode: this.character.getLocationMode(),
+      zoneLabel: this.character.getCurrentZoneLabel(),
     });
 
     this.input.setShortcuts({
@@ -262,6 +337,10 @@ export class GameEngine {
         const current = this.settings.get().showControls;
         this.settings.update('showControls', !current);
       },
+      onDialogueDigit: (idx) => {
+        if (!this.dialogue.isOpen()) return false;
+        return this.dialogue.chooseOptionByIndex(idx);
+      },
       onUserGesture: () => this.audio.unlock(),
     });
 
@@ -272,9 +351,19 @@ export class GameEngine {
       }
     });
 
+    this.bus.on('dialogue:updated', ({ state }) => {
+      if (!state) {
+        this.character.setTarget(null);
+        this.npcSystem.setConversingNpc(null);
+      }
+    });
+
     this.bus.on('settings:changed', ({ settings, changedKey }) => {
       if (!changedKey || changedKey === 'quality') {
         this.graphics.applyProfile(QUALITY_PROFILES[settings.quality]);
+      }
+      if (!changedKey || changedKey === 'controlScheme') {
+        this.input.setControlScheme(settings.controlScheme);
       }
     });
 
@@ -336,6 +425,7 @@ export class GameEngine {
       openAtlas: () => this.story.openAtlasZero(),
       resetStory: () => {
         this.helmOverride = null;
+        this.dialogue.resetState();
         this.shipNav.resetToAnchorage();
         this.character.resetPosition();
         this.cameraController.setSailingHelmMode(false);
@@ -343,6 +433,45 @@ export class GameEngine {
         this.story.resetProgress();
       },
       triggerAtlasReveal: () => this.ui.triggerAtlasRevealForTest(),
+      // Task 6 + Mouse 3.txt bridge & verification helpers
+      setControlScheme: (scheme: ControlScheme) => this.settings.update('controlScheme', scheme),
+      setInputState: (keys: ExternalKeyInput) => this.input.setInputState(keys),
+      setTarget: (targetId: string | null) => {
+        const npc = targetId ? this.npcSystem.getNpcById(targetId) : undefined;
+        this.character.setTarget(npc ? npc.model.root : null);
+      },
+      setControlsActive: (active: boolean) => this.input.setControlsActive(active),
+      getLocationState: () => {
+        const w = this.character.getWorldPosition();
+        return {
+          mode: this.character.getLocationMode(),
+          zoneLabel: this.character.getCurrentZoneLabel(),
+          transitioning: this.character.isTransitioning(),
+          worldPos: [Number(w.x.toFixed(3)), Number(w.y.toFixed(3)), Number(w.z.toFixed(3))],
+          heading: Number(this.character.getHeading().toFixed(4)),
+          worldHeading: Number(this.character.getWorldHeading().toFixed(4)),
+          camera: this.cameraController.getCameraAngles(),
+          controlScheme: this.settings.get().controlScheme,
+        };
+      },
+      setLandPosition: (x: number, y: number, z: number, heading?: number) => {
+        this.character.setLandWorldPosition(x, y, z, heading);
+        this.cameraController.alignBehindCharacter(3.55);
+      },
+      getNpcList: () =>
+        this.npcSystem.npcs.map((n) => ({
+          id: n.def.id,
+          name: n.def.name,
+          role: n.def.role,
+          pos: [Number(n.x.toFixed(2)), Number(n.y.toFixed(2)), Number(n.z.toFixed(2))],
+        })),
+      getDialogueState: () => this.dialogue.getViewState(),
+      chooseDialogueOption: (optionId: string) => this.dialogue.chooseOption(optionId),
+      closeDialogue: () => {
+        this.dialogue.close();
+        this.character.setTarget(null);
+        this.npcSystem.setConversingNpc(null);
+      },
     };
 
     this.ready = true;
@@ -402,6 +531,7 @@ export class GameEngine {
           dt,
           this.world.isShipMotionEnabled()
         );
+        this.world.portDistrict.setGangwayDeployed(navSnap.arrivedAtCaldera && !navSnap.dockingActive);
         this.character.updateAtHelm(navSnap.rudderAngle, this.elapsedSimTime, dt);
         this.world.setOceanShipTelemetry(
           navSnap.x,
@@ -433,6 +563,7 @@ export class GameEngine {
           dt,
           this.world.isShipMotionEnabled()
         );
+        this.world.portDistrict.setGangwayDeployed(navSnap.arrivedAtCaldera && !navSnap.dockingActive);
         this.world.setOceanShipTelemetry(
           navSnap.x,
           navSnap.z,
@@ -458,10 +589,22 @@ export class GameEngine {
           this.character.update(this.idleInput, this.cameraController.getYaw(), this.elapsedSimTime, dt);
         } else {
           const moveInput = this.input.readMovement();
-          // In hero_closeup portrait mode, orient WASD naturally if the player walks to admire gait
-          this.character.update(moveInput, this.cameraController.getYaw(), this.elapsedSimTime, dt);
+          const npcCircles =
+            this.character.getLocationMode() === 'land'
+              ? this.npcSystem.getCollisionCircles()
+              : [];
+          this.character.update(
+            moveInput,
+            moveInput.rightMouseDown
+              ? this.cameraController.getTargetYaw()
+              : this.cameraController.getYaw(),
+            this.elapsedSimTime,
+            dt,
+            npcCircles
+          );
 
           this.character.getWorldPosition(this.tmpPlayerWorld);
+          this.npcSystem.setPlayerWorldPosition(this.tmpPlayerWorld);
           this.interactions.update(this.tmpPlayerWorld, this.cameraController.camera);
 
           // Drive realistic protagonist gaze: gently look at camera in Portrait mode or focused interactable
@@ -554,13 +697,23 @@ export class GameEngine {
     if (this.settings.get().cameraMode === 'hero_closeup') {
       this.settings.update('cameraMode', 'third_person');
     }
-    this.character.resetPosition();
-    this.cameraController.resetView();
-    this.bus.emit('toast:show', {
-      title: 'Позиция восстановлена',
-      message: 'Вы вернулись в центр палубы «Меридиана»',
-      kind: 'info',
-    });
+    if (this.character.getLocationMode() === 'land') {
+      this.character.resetLandPosition();
+      this.cameraController.alignBehindCharacter(3.55);
+      this.bus.emit('toast:show', {
+        title: 'Позиция восстановлена',
+        message: 'Вы вернулись на Главный причал Кальдеры',
+        kind: 'info',
+      });
+    } else {
+      this.character.resetPosition();
+      this.cameraController.resetView();
+      this.bus.emit('toast:show', {
+        title: 'Позиция восстановлена',
+        message: 'Вы вернулись в центр палубы «Меридиана»',
+        kind: 'info',
+      });
+    }
   }
 
   private handleResize(): void {

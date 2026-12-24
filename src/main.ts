@@ -1,5 +1,6 @@
 import './styles/main.css';
 import { GameEngine } from './core/GameEngine';
+import { createFullscreenButton } from './ui/fullscreenControl';
 
 let activeEngine: GameEngine | null = null;
 
@@ -37,6 +38,14 @@ async function bootstrap(): Promise<void> {
   const loadingScreen = document.getElementById('loading-screen');
   const loadingBarFill = document.getElementById('loading-bar-fill');
   const loadingStatus = document.getElementById('loading-status');
+  const fatalScreen = document.getElementById('fatal-error');
+
+  if (loadingScreen && !loadingScreen.querySelector('.overlay-fullscreen-btn')) {
+    loadingScreen.appendChild(createFullscreenButton('overlay'));
+  }
+  if (fatalScreen && !fatalScreen.querySelector('.overlay-fullscreen-btn')) {
+    fatalScreen.appendChild(createFullscreenButton('overlay'));
+  }
 
   if (!canvas || !uiRoot) {
     showFatalError('Не найдены обязательные DOM-контейнеры (#game-canvas или #ui-root).');
