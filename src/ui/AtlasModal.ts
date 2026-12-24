@@ -138,16 +138,16 @@ export class AtlasModal {
           <circle cx="102" cy="158" r="3" fill="#6b4825" />
           <text x="48" y="175" fill="#4c3117" font-size="9.5" font-family="Georgia, serif">Западный маяк</text>
           <text x="64" y="96" fill="#5c3d1e" font-size="12" letter-spacing="3" font-family="Georgia, serif">МОРВЕН</text>
-          <!-- Active Sea Route: Anchorage (166,262) -> Channel (146,216) -> Lighthouse (144,174) -> Approach (160,150) -> Port Caldera (174,136) -->
-          <path d="M 166 262 C 154 240, 146 226, 146 216 C 145 198, 143 184, 144 174 C 146 162, 154 155, 160 150 L 174 136"
+          <!-- Active Sea Route: Anchorage (166,262) -> Channel (150,216) -> Lighthouse (149,171) -> Approach (163,147) -> Port Caldera (176,136) -->
+          <path d="M 166 262 C 156 240, 150 226, 150 216 C 149 196, 148 182, 149 171 C 151 159, 158 152, 163 147 L 176 136"
                 fill="none" stroke="#1f5b6b" stroke-width="2.1" stroke-dasharray="4 3" />
           <circle cx="166" cy="262" r="3.2" fill="#7c5628" stroke="#3e2610" stroke-width="1" />
           <text x="174" y="266" fill="#4c3117" font-size="8.5" font-style="italic" font-family="Georgia, serif">Стоянка</text>
-          <circle id="atlas-wp-wp_channel" cx="146" cy="216" r="4" fill="#d49e40" stroke="#3e2610" stroke-width="1.2" />
-          <text x="153" y="219" fill="#3e2610" font-size="8.2" font-family="Georgia, serif">Пролив Морвена</text>
-          <circle id="atlas-wp-wp_lighthouse" cx="144" cy="174" r="4" fill="#d49e40" stroke="#3e2610" stroke-width="1.2" />
-          <circle id="atlas-wp-wp_approach" cx="160" cy="150" r="4" fill="#d49e40" stroke="#3e2610" stroke-width="1.2" />
-          <circle id="atlas-wp-wp_caldera_port" cx="174" cy="136" r="5" fill="#c94b34" stroke="#3e2610" stroke-width="1.4" />
+          <circle id="atlas-wp-wp_channel" cx="150" cy="216" r="4" fill="#d49e40" stroke="#3e2610" stroke-width="1.2" />
+          <text x="157" y="219" fill="#3e2610" font-size="8.2" font-family="Georgia, serif">Пролив Морвена</text>
+          <circle id="atlas-wp-wp_lighthouse" cx="149" cy="171" r="4" fill="#d49e40" stroke="#3e2610" stroke-width="1.2" />
+          <circle id="atlas-wp-wp_approach" cx="163" cy="147" r="4" fill="#d49e40" stroke="#3e2610" stroke-width="1.2" />
+          <circle id="atlas-wp-wp_caldera_port" cx="176" cy="136" r="5" fill="#c94b34" stroke="#3e2610" stroke-width="1.4" />
           <!-- Live moving Meridian ship icon (updated with live world X/Z & heading) -->
           <g id="atlas-ship-marker" transform="translate(166,262) rotate(0)">
             <circle cx="0" cy="0" r="8" fill="rgba(226,178,78,0.28)" stroke="#b8842c" stroke-width="1" />
@@ -265,9 +265,9 @@ export class AtlasModal {
    * Projects the Meridian's live world position, heading, and achieved waypoints onto the antique SVG chart.
    */
   public updateNavigation(nav: ShipNavigationSnapshot): void {
-    // World X in [-80..80] -> SVG X around 166 + x * 0.72; World Z in [0..-264] -> SVG Y in [262..136]
-    const sx = Math.max(40, Math.min(340, 166 + nav.x * 0.56));
-    const sy = Math.max(90, Math.min(320, 262 + (nav.z / -264) * (136 - 262)));
+    // World X -> SVG X around 166 + x * 0.72; World Z in [0..-260.3] -> SVG Y in [262..136]
+    const sx = Math.max(40, Math.min(340, 166 + nav.x * 0.72));
+    const sy = Math.max(90, Math.min(320, 262 + (nav.z / -260.3) * (136 - 262)));
     this.shipMarkerGroup.setAttribute(
       'transform',
       `translate(${sx.toFixed(1)},${sy.toFixed(1)}) rotate(${nav.compassDeg.toFixed(1)})`

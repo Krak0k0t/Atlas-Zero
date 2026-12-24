@@ -441,7 +441,7 @@ export class StorySequenceSystem {
         this.persistProgress();
         this.emitUpdated();
       }
-    } else if (!this.triggeredVoyageEvents.has('early_helm_hint')) {
+    } else if (this.stage !== 'caldera_arrived' && !this.triggeredVoyageEvents.has('early_helm_hint')) {
       this.triggeredVoyageEvents.add('early_helm_hint');
       this.journal.unlockDiscovery('entry_voyage_departed');
       this.bus.emit('toast:show', {
@@ -491,6 +491,7 @@ export class StorySequenceSystem {
     if (this.stage === 'caldera_arrived') return;
 
     this.stage = 'caldera_arrived';
+    this.extensions.setActiveRegionId('port_caldera');
     this.completedStepIds.add('step_take_helm');
     this.completedStepIds.add('step_wp_channel');
     this.completedStepIds.add('step_wp_lighthouse');
@@ -677,6 +678,12 @@ export class StorySequenceSystem {
       this.setPlayerPos(saved.playerPosition);
     }
 
+    if (this.stage === 'caldera_arrived' || saved.activeRegionId === 'port_caldera') {
+      this.extensions.setActiveRegionId('port_caldera');
+    } else {
+      this.extensions.setActiveRegionId('meridian_anchorage');
+    }
+
     // Restore ship coordinates, heading, sail trim, and reached waypoints seamlessly
     if (this.voyageHooks && typeof flags.voyageShipJson === 'string' && flags.voyageShipJson.length > 2) {
       try {
@@ -708,6 +715,7 @@ export class StorySequenceSystem {
     this.activeQuestIds.clear();
     this.activeQuestIds.add('quest_explore_meridian');
     this.loadedFromSave = false;
+    this.extensions.setActiveRegionId('meridian_anchorage');
     this.voyageHooks?.resetShipState();
     this.journal.resetState();
     this.startOrResume();

@@ -63,6 +63,14 @@ interface CircularHazard {
   radius: number;
 }
 
+interface OrientedBoxHazard {
+  x: number;
+  z: number;
+  halfW: number;
+  halfD: number;
+  rotY: number;
+}
+
 /**
  * First sea route from the Meridian's initial anchorage to Historic Port Caldera.
  * All coordinates align with EnvironmentBuilder's 330m open Eydor bay channel.
@@ -105,9 +113,9 @@ export const CALDERA_SEA_ROUTE: readonly SeaRouteWaypoint[] = [
     id: 'wp_caldera_port',
     name: 'Главный причал порта Кальдера',
     shortLabel: 'Порт Кальдера',
-    x: 16,
-    z: -264,
-    radius: 24,
+    x: 14.0,
+    z: -260.3,
+    radius: 22,
     eventKicker: 'Прибытие · Порт Кальдера',
     eventText:
       '«Меридиан» чисто подходит к каменному причалу Кальдеры. Морской переход завершён — город древних архивов и последний ориентир перед вами.',
@@ -117,27 +125,57 @@ export const CALDERA_SEA_ROUTE: readonly SeaRouteWaypoint[] = [
 
 // Ideal berthed position & orientation alongside Port Caldera's stone quay pier
 const CALDERA_BERTH = {
-  x: 16,
-  z: -264,
+  x: 14.0,
+  z: -260.3,
   headingRad: -0.34,
 };
 
-// Coastal cliffs, headland rock formations & sea stacks (matched to EnvironmentBuilder COAST_OFFSET_Z = -140)
+const ARRIVAL_PIER_REF = {
+  x: 24.9,
+  z: -258.4,
+  rotY: -0.34,
+};
+
+// Coastal cliffs, headland rock formations, harbor bastions & sea stacks (matched to EnvironmentBuilder)
 const COASTAL_HAZARDS: readonly CircularHazard[] = [
-  // Main Eastern Caldera cliff massif & harbor quay stone wall
+  // Main Eastern Caldera cliff massif & lower harbor headland
   { x: 76, z: -338, radius: 66 },
-  { x: 48, z: -292, radius: 30 },
-  { x: 34, z: -298, radius: 26 },
+  { x: 48, z: -292, radius: 24 },
+  { x: 34, z: -298, radius: 22 },
   // Western Lighthouse promontory & rocky headland
   { x: -56, z: -268, radius: 21 },
   { x: -108, z: -315, radius: 64 },
-  // Sea stacks framing the outer channel
-  { x: -82, z: -244, radius: 10 },
-  { x: -64, z: -182, radius: 9 },
-  { x: 36, z: -212, radius: 9 },
-  { x: 126, z: -275, radius: 14 },
-  { x: -148, z: -258, radius: 15 },
+  // Port Caldera twin harbor entrance bastion towers
+  { x: -18, z: -241, radius: 6.8 },
+  { x: 30.5, z: -241, radius: 6.8 },
+  // Sea stacks framing the outer channel & harbor coves
+  { x: -14, z: -284, radius: 8.5 },
+  { x: -48, z: -308, radius: 9.0 },
+  { x: -82, z: -244, radius: 9.5 },
+  { x: -64, z: -182, radius: 8.0 },
+  { x: 36, z: -212, radius: 8.0 },
+  { x: 126, z: -275, radius: 13.0 },
+  { x: -148, z: -258, radius: 14.0 },
 ];
+
+// Port Caldera stone quays, cargo piers, seawall mole, viaduct & moored merchant ships
+const PORT_BOX_HAZARDS: readonly OrientedBoxHazard[] = [
+  { x: 24.9, z: -258.4, halfW: 4.9, halfD: 14.0, rotY: -0.34 }, // arrivalPier
+  { x: 54.0, z: -284.0, halfW: 28.0, halfD: 7.5, rotY: 0.24 }, // mainQuay
+  { x: 44.5, z: -265.5, halfW: 2.6, halfD: 9.0, rotY: 0.22 },  // timberPier1
+  { x: 60.5, z: -270.5, halfW: 2.6, halfD: 10.0, rotY: 0.30 }, // timberPier2
+  { x: -28.0, z: -246.0, halfW: 18.0, halfD: 3.1, rotY: -0.35 }, // moleWall
+  { x: 12.0, z: -286.0, halfW: 26.0, halfD: 2.2, rotY: 0.0 },  // ancient aqueduct piers
+  // Moored merchant vessels inside the harbor basin
+  { x: 38.8, z: -261.5, halfW: 2.1, halfD: 8.8, rotY: 0.22 },
+  { x: 52.8, z: -262.0, halfW: 2.1, halfD: 8.8, rotY: 0.26 },
+  { x: 69.5, z: -267.0, halfW: 2.1, halfD: 8.8, rotY: 0.30 },
+  { x: -6.0, z: -267.0, halfW: 2.1, halfD: 8.8, rotY: -0.65 },
+];
+
+// Three hull circles along the Meridian's centerline (stern, midship, bow) matching its 22.6m x 7.34m beam
+const HULL_PROBE_OFFSETS_Z = [6.8, 0.0, -8.2] as const;
+const HULL_PROBE_RADIUS = 3.85;
 
 const NAVIGABLE_BOUNDS = {
   minX: -220,
@@ -182,8 +220,10 @@ export class ShipNavigationSystem {
   // Mode & voyage progression
   private helmActive = false;
   private dockingActive = false;
+  private dockingEntrySpeed = 4.2;
   private arrivedAtCaldera = false;
   private departedAnchorage = false;
+  private restoredHoveTo = false;
   private harborProximity = 0;
   private readonly reachedWaypoints = new Set<string>();
   private collisionCooldown = 0;
@@ -226,6 +266,7 @@ export class ShipNavigationSystem {
   }
 
   public enterHelmMode(): boolean {
+    this.restoredHoveTo = false;
     if (this.helmActive) return true;
     this.helmActive = true;
     this.bus.emit('helm:modeChanged', { active: true });
@@ -251,6 +292,7 @@ export class ShipNavigationSystem {
 
   /** Programmatic sail/rudder helper useful for smooth docking & QA verification */
   public setSailTrim(trim: number): void {
+    this.restoredHoveTo = false;
     this.sailTrim = THREE.MathUtils.clamp(trim, 0, 1);
   }
 
@@ -274,6 +316,7 @@ export class ShipNavigationSystem {
     this.dockingActive = false;
     this.arrivedAtCaldera = false;
     this.departedAnchorage = false;
+    this.restoredHoveTo = false;
     this.harborProximity = 0;
     this.reachedWaypoints.clear();
     this.autosaveElapsed = 0;
@@ -310,7 +353,8 @@ export class ShipNavigationSystem {
     this.arrivedAtCaldera = Boolean(saved.arrivedAtCaldera);
     this.dockingActive = false;
     this.helmActive = false;
-    this.forwardSpeed = this.arrivedAtCaldera ? 0 : this.sailTrim * 3.5;
+    this.forwardSpeed = 0;
+    this.restoredHoveTo = !this.arrivedAtCaldera && this.sailTrim > 0.01;
     this.lateralSpeed = 0;
     this.yawVelocity = 0;
     this.rudderTarget = 0;
@@ -361,8 +405,9 @@ export class ShipNavigationSystem {
     }
 
     // Realistic heel away from beam wind + subtle outward turn roll & bow rise at speed
+    // Positive rotation.z tilts mast toward port (-X); positive crosswindForce pushes toward port (-X)
     const targetHeel =
-      -this.pointOfSail.crosswindForce * (0.015 + this.sailTrim * 0.048) +
+      this.pointOfSail.crosswindForce * (0.015 + this.sailTrim * 0.048) -
       this.yawVelocity * 0.11;
     this.heelRad = THREE.MathUtils.lerp(this.heelRad, THREE.MathUtils.clamp(targetHeel, -0.095, 0.095), 1 - Math.exp(-2.1 * dt));
 
@@ -413,6 +458,14 @@ export class ShipNavigationSystem {
 
     // Hydrodynamic rudder blade lag (realistic heavy wooden ship response delay!)
     this.rudderActual = THREE.MathUtils.lerp(this.rudderActual, this.rudderTarget, 1 - Math.exp(-1.85 * dt));
+
+    // Hold safely hove-to at exact restored coordinates after page reload until player engages the helm
+    if (this.restoredHoveTo && !this.helmActive) {
+      this.forwardSpeed = THREE.MathUtils.lerp(this.forwardSpeed, 0, 1 - Math.exp(-3.0 * dt));
+      this.lateralSpeed = THREE.MathUtils.lerp(this.lateralSpeed, 0, 1 - Math.exp(-3.0 * dt));
+      this.yawVelocity = THREE.MathUtils.lerp(this.yawVelocity, 0, 1 - Math.exp(-3.0 * dt));
+      return;
+    }
 
     // Wind-driven forward propulsion:
     // windStrengthFactor scales realistically with wind knots (0.65..1.25)
@@ -474,6 +527,7 @@ export class ShipNavigationSystem {
 
   private updateAutoBerthing(dt: number): void {
     // Gently furl canvas and guide the Meridian smoothly alongside Port Caldera's main stone pier
+    this.restoredHoveTo = false;
     this.sailTrim = THREE.MathUtils.lerp(this.sailTrim, 0, 1 - Math.exp(-2.2 * dt));
     this.rudderTarget = 0;
     this.rudderActual = THREE.MathUtils.lerp(this.rudderActual, 0, 1 - Math.exp(-2.5 * dt));
@@ -482,20 +536,24 @@ export class ShipNavigationSystem {
     const dz = CALDERA_BERTH.z - this.z;
     const dist = Math.hypot(dx, dz);
 
-    const posBlend = 1 - Math.exp(-1.15 * dt);
-    const prevX = this.x;
-    const prevZ = this.z;
-    this.x = THREE.MathUtils.lerp(this.x, CALDERA_BERTH.x, posBlend);
-    this.z = THREE.MathUtils.lerp(this.z, CALDERA_BERTH.z, posBlend);
-    this.forwardSpeed = Math.hypot(this.x - prevX, this.z - prevZ) / Math.max(0.001, dt);
+    // Smooth monotonic deceleration from approach speed down to a gentle stop at the quay (no velocity spike)
+    const desiredSpeed = Math.min(this.dockingEntrySpeed, Math.max(0.55, dist * 0.28));
+    const clampedCurrent = Math.min(Math.max(0, this.forwardSpeed), this.dockingEntrySpeed);
+    this.forwardSpeed = THREE.MathUtils.lerp(clampedCurrent, desiredSpeed, 1 - Math.exp(-2.0 * dt));
+    const stepDist = Math.min(dist, this.forwardSpeed * dt);
+    if (dist > 0.001) {
+      this.x += (dx / dist) * stepDist;
+      this.z += (dz / dist) * stepDist;
+    }
     this.lateralSpeed = 0;
 
-    let headErr = wrapAngle(CALDERA_BERTH.headingRad - this.headingRad);
-    const headStep = headErr * (1 - Math.exp(-1.4 * dt));
+    // Align ship parallel to the stone quay slightly faster than lateral closing so bow clears pier cleanly
+    const headErr = wrapAngle(CALDERA_BERTH.headingRad - this.headingRad);
+    const headStep = headErr * (1 - Math.exp(-2.0 * dt));
     this.yawVelocity = headStep / Math.max(0.001, dt);
     this.headingRad = wrapAngle(this.headingRad + headStep);
 
-    if (dist < 1.35 && Math.abs(headErr) < 0.06) {
+    if (dist < 0.75 && Math.abs(headErr) < 0.05) {
       this.x = CALDERA_BERTH.x;
       this.z = CALDERA_BERTH.z;
       this.headingRad = CALDERA_BERTH.headingRad;
@@ -519,20 +577,88 @@ export class ShipNavigationSystem {
   }
 
   private resolveCoastalHazards(): void {
-    const hullMargin = 9.5;
     let collided = false;
+    const fwdX = -Math.sin(this.headingRad);
+    const fwdZ = -Math.cos(this.headingRad);
 
-    for (const h of COASTAL_HAZARDS) {
-      const dx = this.x - h.x;
-      const dz = this.z - h.z;
-      const dist = Math.hypot(dx, dz);
-      const minDist = h.radius + hullMargin;
-      if (dist < minDist && dist > 0.001) {
-        const push = minDist - dist;
-        this.x += (dx / dist) * push;
-        this.z += (dz / dist) * push;
-        this.forwardSpeed *= 0.45;
-        collided = true;
+    const dampInwardVelocity = (nx: number, nz: number) => {
+      const vx = fwdX * this.forwardSpeed;
+      const vz = fwdZ * this.forwardSpeed;
+      const vn = vx * nx + vz * nz;
+      if (vn < 0) {
+        const intoAxis = fwdX * nx + fwdZ * nz;
+        if (Math.abs(intoAxis) > 0.15) {
+          this.forwardSpeed *= 0.55;
+        } else {
+          this.forwardSpeed *= 0.82;
+        }
+      }
+    };
+
+    // Check stern, midship & bow hull probes against circular cliffs, sea stacks & harbor bastions
+    for (const zOff of HULL_PROBE_OFFSETS_Z) {
+      const px = this.x - fwdX * zOff;
+      const pz = this.z - fwdZ * zOff;
+
+      for (const h of COASTAL_HAZARDS) {
+        const dx = px - h.x;
+        const dz = pz - h.z;
+        const dist = Math.hypot(dx, dz);
+        const minDist = h.radius + HULL_PROBE_RADIUS;
+        if (dist < minDist && dist > 0.001) {
+          const nx = dx / dist;
+          const nz = dz / dist;
+          const push = minDist - dist;
+          this.x += nx * push;
+          this.z += nz * push;
+          dampInwardVelocity(nx, nz);
+          collided = true;
+        }
+      }
+
+      // Check against oriented Port Caldera quays, piers, mole wall, viaduct & moored ships
+      for (const b of PORT_BOX_HAZARDS) {
+        const dx = px - b.x;
+        const dz = pz - b.z;
+        const c = Math.cos(b.rotY);
+        const s = Math.sin(b.rotY);
+        // Transform probe into box-local coordinates
+        const lx = dx * c - dz * s;
+        const lz = dx * s + dz * c;
+        const cx = THREE.MathUtils.clamp(lx, -b.halfW, b.halfW);
+        const cz = THREE.MathUtils.clamp(lz, -b.halfD, b.halfD);
+        const rx = lx - cx;
+        const rz = lz - cz;
+        const dist = Math.hypot(rx, rz);
+
+        if (dist < HULL_PROBE_RADIUS) {
+          let lnx = 0;
+          let lnz = 0;
+          let push = 0;
+          if (dist > 0.0005) {
+            lnx = rx / dist;
+            lnz = rz / dist;
+            push = HULL_PROBE_RADIUS - dist;
+          } else {
+            // Probe center inside box: push out along nearest box face
+            const penX = b.halfW - Math.abs(lx);
+            const penZ = b.halfD - Math.abs(lz);
+            if (penX < penZ) {
+              lnx = lx >= 0 ? 1 : -1;
+              push = penX + HULL_PROBE_RADIUS;
+            } else {
+              lnz = lz >= 0 ? 1 : -1;
+              push = penZ + HULL_PROBE_RADIUS;
+            }
+          }
+          // Rotate local push normal back to world XZ
+          const wnx = lnx * c + lnz * s;
+          const wnz = -lnx * s + lnz * c;
+          this.x += wnx * push;
+          this.z += wnz * push;
+          dampInwardVelocity(wnx, wnz);
+          collided = true;
+        }
       }
     }
 
@@ -559,11 +685,20 @@ export class ShipNavigationSystem {
       this.collisionCooldown = 2.6;
       this.bus.emit('audio:sfx', { effect: 'creak' });
       this.bus.emit('toast:show', {
-        title: 'Мелководье и скалы',
-        message: 'Штурман отводит «Меридиан» обратно на глубокий фарватер.',
+        title: 'Мелководье и препятствие',
+        message: 'Штурман отводит «Меридиан» обратно на чистую воду фарватера.',
         kind: 'warning',
       });
     }
+  }
+
+  private isOnWatersideOfArrivalPier(wx: number, wz: number): boolean {
+    const dx = wx - ARRIVAL_PIER_REF.x;
+    const dz = wz - ARRIVAL_PIER_REF.z;
+    const c = Math.cos(ARRIVAL_PIER_REF.rotY);
+    const s = Math.sin(ARRIVAL_PIER_REF.rotY);
+    const localX = dx * c - dz * s;
+    return localX < -5.2 && wz < -236;
   }
 
   private checkRouteProgression(dt: number): void {
@@ -581,8 +716,10 @@ export class ShipNavigationSystem {
       const d = Math.hypot(this.x - wp.x, this.z - wp.z);
       if (d <= wp.radius) {
         if (wp.isPort) {
-          if (!this.arrivedAtCaldera && !this.dockingActive) {
+          if (!this.arrivedAtCaldera && !this.dockingActive && this.isOnWatersideOfArrivalPier(this.x, this.z)) {
             this.dockingActive = true;
+            this.dockingEntrySpeed = THREE.MathUtils.clamp(Math.max(this.forwardSpeed, 2.2), 2.2, 5.5);
+            this.restoredHoveTo = false;
             this.bus.emit('toast:show', {
               title: 'Подход к причалу Кальдеры',
               message: 'Паруса убираются, «Меридиан» плавно заходит на швартовку.',

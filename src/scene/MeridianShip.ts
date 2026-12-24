@@ -17,9 +17,19 @@ export interface MeridianAnchors {
 
 interface AnimatedSail {
   mesh: THREE.Mesh;
+  yard: THREE.Object3D;
+  lowerYard: THREE.Object3D;
+  furledCanvas: THREE.Object3D;
   basePositions: Float32Array;
   phase: number;
   amplitude: number;
+}
+
+function lerpAngleShortest(current: number, target: number, alpha: number): number {
+  let diff = target - current;
+  while (diff > Math.PI) diff -= Math.PI * 2;
+  while (diff < -Math.PI) diff += Math.PI * 2;
+  return current + diff * alpha;
 }
 
 interface SwayingRigElement {
@@ -503,7 +513,11 @@ export class MeridianShip {
       const base = sail.basePositions;
       const amp = sail.amplitude * Math.min(1.5, 0.55 + wScale * 0.45) * (0.65 + s.sailTrim * 0.55);
       const speedMult = 1.15 + wScale * 0.48;
-      sail.mesh.rotation.y = THREE.MathUtils.lerp(sail.mesh.rotation.y, 0.1 + braceTarget, 1 - Math.exp(-2.2 * dt));
+      const nextYardYaw = THREE.MathUtils.lerp(sail.mesh.rotation.y, 0.1 + braceTarget, 1 - Math.exp(-2.2 * dt));
+      sail.mesh.rotation.y = nextYardYaw;
+      sail.yard.rotation.y = nextYardYaw;
+      sail.lowerYard.rotation.y = nextYardYaw;
+      sail.furledCanvas.rotation.y = nextYardYaw;
       for (let i = 0; i < posAttr.count; i++) {
         const idx = i * 3;
         const bx = base[idx]!;
@@ -518,7 +532,7 @@ export class MeridianShip {
     // Fluttering expedition pennant at foremast peak aligned dynamically with apparent wind
     const windDisplayYaw = s.localWindYaw + Math.PI * 0.5;
     if (this.pennantMesh && this.pennantBasePos) {
-      this.pennantMesh.rotation.y = THREE.MathUtils.lerp(
+      this.pennantMesh.rotation.y = lerpAngleShortest(
         this.pennantMesh.rotation.y,
         windDisplayYaw,
         1 - Math.exp(-2.5 * dt)
@@ -537,9 +551,9 @@ export class MeridianShip {
 
     // Fluttering Meridian stern expedition ensign flag responding to apparent wind
     if (this.sternEnsignMesh && this.sternEnsignBasePos) {
-      this.sternEnsignMesh.rotation.y = THREE.MathUtils.lerp(
+      this.sternEnsignMesh.rotation.y = lerpAngleShortest(
         this.sternEnsignMesh.rotation.y,
-        windDisplayYaw * 0.72,
+        windDisplayYaw,
         1 - Math.exp(-2.2 * dt)
       );
       const posAttr = this.sternEnsignMesh.geometry.attributes.position as THREE.BufferAttribute;
@@ -1430,6 +1444,9 @@ export class MeridianShip {
 
     this.sails.push({
       mesh: sailMesh,
+      yard: upperYard,
+      lowerYard,
+      furledCanvas: furled,
       basePositions: new Float32Array((sailGeo.attributes.position as THREE.BufferAttribute).array as Float32Array),
       phase: isMain ? 0.0 : 1.7,
       amplitude: isMain ? 0.14 : 0.11,

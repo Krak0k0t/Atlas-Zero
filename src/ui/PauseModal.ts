@@ -1,5 +1,6 @@
 export interface PauseModalActions {
   onResume: () => void;
+  onSaveGame: () => void;
   onOpenJournal: () => void;
   onOpenSettings: () => void;
   onToggleCamera: () => void;
@@ -46,6 +47,7 @@ export class PauseModal {
     };
 
     addButton('Продолжить экспедицию', true, actions.onResume);
+    addButton('Сохранить игру', false, actions.onSaveGame);
     addButton('Журнал экспедиции (J)', false, actions.onOpenJournal);
     addButton('Настройки графики и управления', false, actions.onOpenSettings);
     addButton('Переключить вид камеры (3-е / 1-е лицо)', false, actions.onToggleCamera);

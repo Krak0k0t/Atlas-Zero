@@ -56,6 +56,23 @@ export class EngineExtensionRegistry {
       load: async () => undefined,
       unload: () => undefined,
     });
+
+    // Register Port Caldera harbor region reached at the end of the Task 5 sea voyage
+    this.registerRegion({
+      id: 'port_caldera',
+      name: 'Торговый порт Кальдера (гавань Морвена)',
+      civilizationId: 'morven',
+      coordinates: { x: 14, z: -260.3 },
+      rewriteVersion: 0,
+      load: async () => undefined,
+      unload: () => undefined,
+    });
+  }
+
+  public setActiveRegionId(regionId: string): void {
+    if (this.regions.has(regionId)) {
+      this.activeRegionId = regionId;
+    }
   }
 
   // --- Regions ---

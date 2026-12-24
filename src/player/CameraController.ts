@@ -82,6 +82,10 @@ export class CameraController {
     this.invertY = settings.invertY;
 
     this.camera = new THREE.PerspectiveCamera(this.baseFov, aspect, 0.08, 5200);
+    // Align initial deck camera with the ship's current heading (essential after restoring mid-voyage saves)
+    const initialShipYaw = this.ship.root.rotation.y - 0.06;
+    this.targetYaw = initialShipYaw;
+    this.currentYaw = initialShipYaw;
     this.applyModeVisibility();
 
     this.unsubs.push(
@@ -130,8 +134,8 @@ export class CameraController {
     if (active) {
       this.spyglassActive = false;
       this.sailingYawOffset = 0;
-      this.sailingPitch = 0.22;
-      this.sailingTargetDist = 14.8;
+      this.sailingPitch = 0.27;
+      this.sailingTargetDist = 16.2;
       this.character.model.setVisible(true);
     } else {
       // Align third-person camera behind the ship's current heading on exit
@@ -170,9 +174,10 @@ export class CameraController {
   }
 
   public resetView(): void {
-    this.targetYaw = -0.06;
+    const baseYaw = this.ship.root.rotation.y - 0.06;
+    this.targetYaw = baseYaw;
     this.targetPitch = 0.14;
-    this.currentYaw = -0.06;
+    this.currentYaw = baseYaw;
     this.currentPitch = 0.14;
     this.targetDistance = 3.25;
     this.currentDistance = 3.25;
@@ -275,8 +280,8 @@ export class CameraController {
       const shipHeading = this.ship.root.rotation.y;
       const worldYaw = shipHeading + this.sailingYawOffset;
 
-      // Focus point slightly forward of the quarterdeck so the bow & sea ahead fill the frame naturally
-      this.tmpShipWorld.set(0, 4.9, 1.4);
+      // Focus point slightly forward of the quarterdeck so the bow & sea ahead fill the frame cleanly above stern ensign
+      this.tmpShipWorld.set(0, 5.4, 0.2);
       this.ship.root.localToWorld(this.tmpShipWorld);
 
       const horiz = Math.cos(this.sailingPitch) * this.sailingCurrentDist;

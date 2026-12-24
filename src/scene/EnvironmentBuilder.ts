@@ -880,7 +880,7 @@ export class EnvironmentBuilder {
       { x: 51, y: 23, z: -171, h: 28, r: 4.1, roof: 'gold' },
       { x: 86, y: 30, z: -178, h: 27, r: 4.0, roof: 'verdigris' },
       { x: 108, y: 24, z: -165, h: 22, r: 3.5, roof: 'gold' },
-      { x: 24, y: 6, z: -140, h: 17, r: 3.2, roof: 'verdigris' },
+      { x: 28, y: 6, z: -142, h: 17, r: 3.2, roof: 'verdigris' },
       { x: 88, y: 33, z: -214, h: 31, r: 4.4, roof: 'gold' },
     ];
 
@@ -976,14 +976,14 @@ export class EnvironmentBuilder {
     cityGroup.add(lhGroup);
 
     // --- 5. TERRACED HARBOR QUAYS, BREAKWATER & CASCADING CITY FABRIC ---
-    // Harbor seawall & warm flickering harbor beacons
-    const quay = new THREE.Mesh(new THREE.BoxGeometry(58, 5.5, 11), stoneMat);
-    quay.position.set(42, 1.5, -138);
-    quay.rotation.y = 0.28;
+    // Harbor seawall & warm flickering harbor beacons (kept cleanly east of the arrival berth slip)
+    const quay = new THREE.Mesh(new THREE.BoxGeometry(50, 4.6, 10), stoneMat);
+    quay.position.set(54, 1.1, -144.5);
+    quay.rotation.y = 0.24;
     cityGroup.add(quay);
 
     const beaconCoords: Array<[number, number, number]> = [
-      [19, 5.2, -133],
+      [29, 5.2, -134],
       [34, 5.4, -136],
       [51, 5.6, -141],
       [66, 6.0, -145],
@@ -1078,9 +1078,9 @@ export class EnvironmentBuilder {
 
     cityGroup.add(bodyInst, roofInst, winInst);
 
-    // --- 6. DISTANT HARBOR SAILING SILHOUETTES for maritime depth & scale ---
-    this.addDistantVesselSilhouette(cityGroup, -26, -108, 0.55);
-    this.addDistantVesselSilhouette(cityGroup, 14, -124, -0.35);
+    // --- 6. DISTANT HARBOR SAILING SILHOUETTES in open outer bay (clear of mole & arrival berth) ---
+    this.addDistantVesselSilhouette(cityGroup, -92, -62, 0.55);
+    this.addDistantVesselSilhouette(cityGroup, 76, -82, -0.35);
 
     this.root.add(cityGroup);
   }
@@ -1150,36 +1150,47 @@ export class EnvironmentBuilder {
       side: THREE.DoubleSide,
     });
 
-    // 1. Main Dressed-Stone Commercial Quay & Waterfront Esplanade right beside arrival berth (16, -264)
-    const mainQuay = new THREE.Mesh(new THREE.BoxGeometry(64, 5.2, 16), stoneMat);
-    mainQuay.position.set(42, 1.3, -278);
+    // 1. Main Dressed-Stone Commercial Quay & Waterfront Esplanade cleanly behind arrival berth (14.0, -260.3)
+    const mainQuay = new THREE.Mesh(new THREE.BoxGeometry(56, 5.2, 15), stoneMat);
+    mainQuay.position.set(54.0, 1.3, -284.0);
     mainQuay.rotation.y = 0.24;
     mainQuay.receiveShadow = true;
     portGroup.add(mainQuay);
 
-    // Arrival berth dressed-stone stone apron jutting smoothly alongside (16, -264)
-    const arrivalPier = new THREE.Mesh(new THREE.BoxGeometry(10.5, 4.6, 26), stoneMat);
-    arrivalPier.position.set(27.5, 1.0, -263);
-    arrivalPier.rotation.y = -0.34;
-    arrivalPier.receiveShadow = true;
-    portGroup.add(arrivalPier);
+    // Arrival berth dressed-stone pier grouped with pier-local bollards & lanterns so alignment is exact
+    const arrivalPierGroup = new THREE.Group();
+    arrivalPierGroup.position.set(24.9, 0, -258.4);
+    arrivalPierGroup.rotation.y = -0.34;
 
-    // Stone parapet cap & iron mooring bollards along the arrival pier
+    const arrivalPier = new THREE.Mesh(new THREE.BoxGeometry(9.8, 4.6, 28.0), stoneMat);
+    arrivalPier.position.set(0, 1.0, 0);
+    arrivalPier.receiveShadow = true;
+    arrivalPierGroup.add(arrivalPier);
+
+    // Iron mooring bollards aligned precisely along the waterside (-X) stone coping
     for (let i = 0; i < 5; i++) {
-      const t = (i - 2) * 5.2;
-      const bx = 27.5 - Math.cos(0.34) * 4.4 - Math.sin(-0.34) * t;
-      const bz = -263 + Math.sin(0.34) * 4.4 - Math.cos(-0.34) * t;
+      const lz = (i - 2) * 5.2;
       const bollard = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.34, 0.95, 8), ironMat);
-      bollard.position.set(bx, 3.65, bz);
-      portGroup.add(bollard);
+      bollard.position.set(-4.15, 3.65, lz);
+      arrivalPierGroup.add(bollard);
     }
 
     // Warm arrival pier gate lanterns marking the Port Caldera berthing slip clearly from open sea
     for (const [lx, lz] of [
-      [23.2, -251.5],
-      [27.2, -272.5],
-      [40.5, -266.0],
-      [54.5, -271.5],
+      [-3.7, 11.4],
+      [-3.7, -11.0],
+    ] as const) {
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.19, 4.6, 8), timberMat);
+      post.position.set(lx, 5.4, lz);
+      const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.45, 8, 8), lanternGlowMat);
+      lamp.position.set(lx, 7.85, lz);
+      arrivalPierGroup.add(post, lamp);
+    }
+    portGroup.add(arrivalPierGroup);
+
+    for (const [lx, lz] of [
+      [42.5, -271.0],
+      [56.5, -274.5],
     ] as const) {
       const post = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.19, 4.6, 8), timberMat);
       post.position.set(lx, 5.4, lz);
@@ -1214,8 +1225,8 @@ export class EnvironmentBuilder {
       pier.add(crate1, crate2, crate3);
       portGroup.add(pier);
     };
-    buildTimberPier(42, -262, 0.22, 18);
-    buildTimberPier(58, -267, 0.3, 21);
+    buildTimberPier(44.5, -265.5, 0.22, 18);
+    buildTimberPier(60.5, -270.5, 0.3, 20);
 
     // 3. Three Wooden Harbor Dockside Cargo Cranes with angled jibs & suspended crates
     const buildHarborCrane = (cx: number, cy: number, cz: number, rotY: number) => {
@@ -1239,17 +1250,17 @@ export class EnvironmentBuilder {
       crane.add(base, mast, jib, strut, rope, slingCrate);
       portGroup.add(crane);
     };
-    buildHarborCrane(29.5, 3.2, -262.5, -1.6);
-    buildHarborCrane(43.5, 3.4, -271.5, -0.3);
-    buildHarborCrane(59.5, 3.4, -276.5, 0.1);
+    buildHarborCrane(27.0, 3.2, -259.5, -1.9);
+    buildHarborCrane(45.5, 3.4, -275.5, -0.3);
+    buildHarborCrane(61.5, 3.4, -280.0, 0.1);
 
     // 4. Five Historic Stone-and-Timber Harbor Warehouses with Arched Doors & Terracotta Roofs
     const warehouseSpecs: Array<[number, number, number, number, number, number, number]> = [
-      [34.5, 3.8, -280.5, 11.5, 8.2, 9.5, 0.24],
-      [48.0, 3.8, -284.0, 12.5, 9.0, 10.2, 0.24],
-      [62.5, 4.0, -287.5, 13.0, 8.6, 9.8, 0.26],
-      [25.5, 4.2, -279.0, 8.8, 7.4, 8.4, -0.22],
-      [75.5, 4.8, -291.0, 11.0, 8.4, 9.2, 0.3],
+      [38.0, 3.8, -281.5, 11.5, 8.2, 9.5, 0.24],
+      [50.5, 3.8, -284.5, 12.5, 9.0, 10.2, 0.24],
+      [64.0, 4.0, -287.8, 13.0, 8.6, 9.8, 0.26],
+      [30.0, 4.0, -279.2, 8.2, 7.4, 8.0, 0.24],
+      [76.0, 4.8, -291.0, 11.0, 8.4, 9.2, 0.3],
     ];
     for (const [wx, wy, wz, w, h, d, ry] of warehouseSpecs) {
       const wh = new THREE.Group();
@@ -1292,15 +1303,15 @@ export class EnvironmentBuilder {
       tower.add(plinth, shaft, parapet, beacon, cap);
       portGroup.add(tower);
     };
-    buildHarborGateTower(-18, -241, verdigrisMat); // Western mole bastion
-    buildHarborGateTower(26, -244, goldRoofMat);   // Eastern harbor quay bastion
+    buildHarborGateTower(-18, -241, verdigrisMat);  // Western mole bastion
+    buildHarborGateTower(30.5, -241, goldRoofMat);  // Eastern harbor quay bastion
 
-    // 6. Four Detailed Moored Merchant Ships bobbing gently inside Port Caldera's harbor basin
+    // 6. Four Detailed Moored Merchant Ships bobbing gently in clear slips inside Port Caldera's basin
     const mooredSpecs: Array<[number, number, number, number]> = [
-      [35, -249, -0.55, 0.2],
-      [51, -252, 0.18, 1.4],
-      [66, -261, 0.42, 2.7],
-      [6, -284, -1.15, 3.9],
+      [38.8, -261.5, 0.22, 0.2],
+      [52.8, -262.0, 0.26, 1.4],
+      [69.5, -267.0, 0.30, 2.7],
+      [-6.0, -267.0, -0.65, 3.9],
     ];
     for (const [mx, mz, ry, phase] of mooredSpecs) {
       const ship = new THREE.Group();

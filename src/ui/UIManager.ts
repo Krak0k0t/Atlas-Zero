@@ -12,6 +12,7 @@ import { SettingsModal } from './SettingsModal';
 
 export interface UICallbacks {
   onOverlayStateChanged: (anyModalOpen: boolean) => void;
+  onSaveGame: () => void;
   onToggleCameraMode: () => void;
   onResetPlayer: () => void;
   onResetProgress: () => void;
@@ -61,6 +62,7 @@ export class UIManager {
   private readonly routeDistEl: HTMLDivElement;
   private readonly helmModeBadgeEl: HTMLDivElement;
   private helmActive = false;
+  private maritimeHudVisible = false;
 
   private readonly journalModal: JournalModal;
   private readonly settingsModal: SettingsModal;
@@ -373,6 +375,7 @@ export class UIManager {
     });
     this.pauseModal = new PauseModal(this.root, {
       onResume: () => this.closeAllModals(),
+      onSaveGame: () => this.callbacks.onSaveGame(),
       onOpenJournal: () => this.openJournal(),
       onOpenSettings: () => this.openSettings(),
       onToggleCamera: () => {
@@ -511,6 +514,11 @@ export class UIManager {
     this.atlasModal.updateNavigation(nav);
 
     const showPanel = nav.helmActive || nav.dockingActive || Math.abs(nav.speedMps) > 0.35;
+    if (showPanel !== this.maritimeHudVisible) {
+      this.maritimeHudVisible = showPanel;
+      this.updateLookHintVisibility();
+      this.syncSettingsVisibility();
+    }
     this.helmNavPanelEl.classList.toggle('hidden', !showPanel);
     if (!showPanel) return;
 
@@ -604,6 +612,7 @@ export class UIManager {
         if (active) {
           this.promptEl.classList.remove('visible');
         }
+        this.syncSettingsVisibility();
         this.updateLookHintVisibility();
       }),
       this.bus.on('pointerlock:changed', ({ locked }) => {
@@ -642,12 +651,18 @@ export class UIManager {
 
   private syncSettingsVisibility(): void {
     const s = this.settings.get();
-    this.controlsPanelEl.classList.toggle('hidden', !s.showControls);
+    const hideControlsForHelm = this.helmActive || this.maritimeHudVisible;
+    this.controlsPanelEl.classList.toggle('hidden', !s.showControls || hideControlsForHelm);
     this.telemetryEl.classList.toggle('hidden', !s.showPerformance);
   }
 
   private updateLookHintVisibility(): void {
-    const hide = this.pointerLocked || this.isAnyModalOpen() || this.spyglassActive;
+    const hide =
+      this.pointerLocked ||
+      this.isAnyModalOpen() ||
+      this.spyglassActive ||
+      this.helmActive ||
+      this.maritimeHudVisible;
     this.lookHintEl.style.opacity = hide ? '0' : '1';
   }
 

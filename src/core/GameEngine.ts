@@ -69,6 +69,7 @@ export class GameEngine {
 
   private readonly onResizeBound: () => void;
   private readonly onVisibilityBound: () => void;
+  private readonly onPageHideBound: () => void;
   private readonly onContextLostBound: (e: Event) => void;
   private readonly onContextRestoredBound: () => void;
 
@@ -110,6 +111,11 @@ export class GameEngine {
 
     this.onResizeBound = this.handleResize.bind(this);
     this.onVisibilityBound = this.handleVisibilityChange.bind(this);
+    this.onPageHideBound = () => {
+      if (this.ready && !this.disposed) {
+        this.story.persistProgress();
+      }
+    };
     this.onContextLostBound = (e: Event) => {
       e.preventDefault();
       this.bus.emit('toast:show', {
@@ -212,6 +218,16 @@ export class GameEngine {
       onOverlayStateChanged: (anyModalOpen) => {
         this.setPaused(anyModalOpen);
       },
+      onSaveGame: () => {
+        const ok = this.story.persistProgress();
+        this.bus.emit('toast:show', {
+          title: ok ? 'Игра сохранена' : 'Не удалось сохранить',
+          message: ok
+            ? 'Позиция «Меридиана», курс и прогресс экспедиции записаны'
+            : 'Браузер ограничил доступ к локальному хранилищу',
+          kind: ok ? 'discovery' : 'warning',
+        });
+      },
       onToggleCameraMode: () => this.toggleCameraMode(),
       onResetPlayer: () => this.resetPlayerAndView(),
       onResetProgress: () => {
@@ -263,6 +279,8 @@ export class GameEngine {
     });
 
     window.addEventListener('resize', this.onResizeBound);
+    window.addEventListener('pagehide', this.onPageHideBound);
+    window.addEventListener('beforeunload', this.onPageHideBound);
     document.addEventListener('visibilitychange', this.onVisibilityBound);
     this.canvas.addEventListener('webglcontextlost', this.onContextLostBound);
     this.canvas.addEventListener('webglcontextrestored', this.onContextRestoredBound);
@@ -306,6 +324,7 @@ export class GameEngine {
       triggerInteractable: (id: string) => this.interactions.triggerById(id),
       getStoryState: () => this.story.getSnapshot(),
       getVoyageState: () => this.shipNav.getSnapshot(),
+      saveGame: () => this.story.persistProgress(),
       enterHelm: () => this.shipNav.enterHelmMode(),
       exitHelm: () => this.shipNav.exitHelmMode(),
       setHelmControls: (throttleDelta: number, steerDelta: number) => {
@@ -569,6 +588,8 @@ export class GameEngine {
       this.rafId = null;
     }
     window.removeEventListener('resize', this.onResizeBound);
+    window.removeEventListener('pagehide', this.onPageHideBound);
+    window.removeEventListener('beforeunload', this.onPageHideBound);
     document.removeEventListener('visibilitychange', this.onVisibilityBound);
     this.canvas.removeEventListener('webglcontextlost', this.onContextLostBound);
     this.canvas.removeEventListener('webglcontextrestored', this.onContextRestoredBound);

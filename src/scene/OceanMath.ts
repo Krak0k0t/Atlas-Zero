@@ -66,8 +66,8 @@ export function sampleOceanWavePatch(
   const hCenter = sampleOceanWaveHeight(shipX, shipZ, elapsed, waveScale);
 
   out.centerHeight = (hCenter * 0.4 + (hBow + hStern + hStarboard + hPort) * 0.15) * 0.72;
-  // Positive rotation.x raises the bow (-Z), positive rotation.z tilts port down / starboard up
+  // Positive rotation.x raises the bow (-Z), positive rotation.z raises starboard (+X) / lowers port (-X)
   out.pitchRad = Math.atan2(hBow - hStern, halfLen * 2) * 0.85;
-  out.rollRad = Math.atan2(hPort - hStarboard, halfBeam * 2) * 0.75;
+  out.rollRad = Math.atan2(hStarboard - hPort, halfBeam * 2) * 0.75;
   return out;
 }
